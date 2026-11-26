@@ -1,0 +1,2379 @@
+"""
+app.py - Главная точка входа десктопного приложения NoiraLimai PC Assistant v2.0.
+"""
+
+try:
+    import ctypes
+    import win32con
+    import win32service
+
+    hDesk = win32service.OpenDesktop("default", 0, False, win32con.GENERIC_ALL)
+    ctypes.windll.user32.SetThreadDesktop(int(hDesk))
+except Exception:
+    pass
+
+try:
+    import ctypes
+
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.2.0")
+except Exception:
+    pass
+
+import datetime
+import json
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Optional
+
+BASE_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BASE_DIR.parent
+for _p in (str(ROOT_DIR), str(BASE_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+try:
+    os.chdir(str(BASE_DIR))
+except Exception:
+    pass
+
+from shared.logging_utils import setup_background_stdio
+from shared.system_event_hub import emit_error, emit_event, global_event_hub
+
+setup_background_stdio(BASE_DIR / "assistant_stdio.log", max_bytes=5 * 1024 * 1024, backup_count=3)
+global_event_hub.install_global_hooks()
+global_event_hub.emit("noira", "SUCCESS", "Startup", "Инициализация модулей NoiraLimai PC Assistant v2.0")
+logger = logging.getLogger("NoiraLimaiApp")
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
+from PySide6 import QtCore, QtGui
+from PySide6.QtCore import (
+    QEasingCurve,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QSize,
+    Qt,
+    QTimer,
+)
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QProgressBar,
+    QPushButton,
+    QSizeGrip,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app_helpers import (
+    DEFAULT_SETTINGS,
+    ENV_PATH,
+    SETTINGS_PATH,
+    load_env_gemini_key,
+    load_settings,
+    save_settings,
+)
+from backend_engine import (
+    AssistantAICore,
+    PCActionEngine,
+    SettingsManager,
+    TelemetryService,
+)
+from chat_widgets import (
+    AIMessageCard,
+    AnimatedStackedWidget,
+    ChatInputTextEdit,
+    CustomTitleBar,
+    PulsingStatusDot,
+    RenameComputerDialog,
+    ToastNotification,
+    TypingIndicatorCard,
+    UserMessageCard,
+    UserProfileDialog,
+)
+from config_manager import global_config_mgr
+from disk_analyzer import DiskAnalyzerService
+from disk_cleaner_view import DeleteConfirmDialog, DiskCleanerView
+from integrations_manager import global_integrations_mgr
+from integrations_view import IntegrationsMainView
+from memory_cleaner_view import MemoryCleanerView
+from scenario_view import ScenarioMainView
+from settings_view import SettingsMainView
+from smooth_scroll import SmoothScrollArea
+from todo_service import TaskItemDTO
+from todo_view import AlarmTriggerDialog, TodoListView
+from ui_theme import (
+    GLOBAL_STYLE,
+    SVG_ACTIVITY,
+    SVG_BOLT,
+    SVG_BOT,
+    SVG_CHAT,
+    SVG_CHECK,
+    SVG_DISCORD,
+    SVG_DISK,
+    SVG_GMAIL,
+    SVG_INFO,
+    SVG_INTEGRATIONS,
+    SVG_LIST,
+    SVG_MONITOR,
+    SVG_RAM,
+    SVG_SCENARIOS,
+    SVG_SEND,
+    SVG_SETTINGS,
+    SVG_TOOLS,
+    create_svg_icon,
+    play_bubble_entrance,
+    svg_to_pixmap,
+)
+from utilities_manager import UtilitiesManager
+from utilities_view import UtilitiesView, UtilityCardWidget
+from shared.local_xtts import global_xtts_client, resolve_xtts_config
+from shared.wake_phrase import NOIRA_MODEL_ID, parse_wake_command_from_alternatives
+from voice_io import LocalTTSSpeaker, SpeechToTextWorker
+from voice_listener import (
+    STATE_ERROR,
+    STATE_IDLE,
+    STATE_LISTENING,
+    STATE_PAUSED,
+    STATE_PROCESSING,
+    STATE_SPEAKING,
+    VoiceListener,
+    play_activation_chime,
+)
+from workers import (
+    AIWorker,
+    DiskScanWorker,
+    GeminiHealthProbeWorker,
+    MemoryHogsWorker,
+    QuickCleanWorker,
+    TelegramRemoteWorker,
+)
+
+SVG_MIC = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>"""
+SVG_VOLUME_ON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>"""
+SVG_VOLUME_OFF = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>"""
+
+_VOICE_PILL_STATES = {
+    "off": ("Голос: Выкл", "#64748B", "#94A3B8", "rgba(100, 116, 139, 0.10)", "rgba(100, 116, 139, 0.25)"),
+    STATE_IDLE: ("Жду «Ноира» (IDLE)", "#8B5CF6", "#C4B5FD", "rgba(139, 92, 246, 0.12)", "rgba(139, 92, 246, 0.35)"),
+    STATE_LISTENING: ("Слушаю... (LISTENING)", "#10B981", "#6EE7B7", "rgba(16, 185, 129, 0.16)", "rgba(16, 185, 129, 0.45)"),
+    STATE_PROCESSING: ("Распознаю... (PROCESSING)", "#38BDF8", "#7DD3FC", "rgba(56, 189, 248, 0.14)", "rgba(56, 189, 248, 0.40)"),
+    STATE_SPEAKING: ("Говорю... (SPEAKING)", "#D946EF", "#F0ABFC", "rgba(217, 70, 239, 0.14)", "rgba(217, 70, 239, 0.40)"),
+    STATE_PAUSED: ("Голос: Пауза (PTT)", "#F59E0B", "#FCD34D", "rgba(245, 158, 11, 0.12)", "rgba(245, 158, 11, 0.32)"),
+    STATE_ERROR: ("Ошибка микрофона", "#F43F5E", "#FDA4AF", "rgba(244, 63, 94, 0.14)", "rgba(244, 63, 94, 0.40)"),
+}
+
+_GEMINI_PILL_STATES = {
+    "checking": ("Система активна | Проверка Gemini...", "#38BDF8", "#7DD3FC", "rgba(56, 189, 248, 0.10)", "rgba(56, 189, 248, 0.28)"),
+    "ready": ("Система активна | AI Ready", "#10B981", "#34D399", "rgba(16, 185, 129, 0.10)", "rgba(16, 185, 129, 0.25)"),
+    "no_key": ("Система активна | Нет Gemini ключа", "#F59E0B", "#FCD34D", "rgba(245, 158, 11, 0.10)", "rgba(245, 158, 11, 0.28)"),
+    "invalid_key": ("Система активна | Неверный Gemini ключ", "#F43F5E", "#FDA4AF", "rgba(244, 63, 94, 0.12)", "rgba(244, 63, 94, 0.35)"),
+    "quota": ("Система активна | Лимит Gemini (429)", "#F59E0B", "#FCD34D", "rgba(245, 158, 11, 0.12)", "rgba(245, 158, 11, 0.38)"),
+    "error": ("Система активна | Ошибка Gemini API", "#F43F5E", "#FDA4AF", "rgba(244, 63, 94, 0.12)", "rgba(244, 63, 94, 0.35)"),
+}
+
+__all__ = [
+    "DEFAULT_SETTINGS",
+    "ENV_PATH",
+    "SETTINGS_PATH",
+    "load_env_gemini_key",
+    "load_settings",
+    "save_settings",
+    "AIWorker",
+    "DiskScanWorker",
+    "MemoryHogsWorker",
+    "QuickCleanWorker",
+    "TelegramRemoteWorker",
+    "AIMessageCard",
+    "UserMessageCard",
+    "TypingIndicatorCard",
+    "ToastNotification",
+    "RenameComputerDialog",
+    "UserProfileDialog",
+    "UtilitiesView",
+    "UtilityCardWidget",
+    "MemoryCleanerView",
+    "DiskCleanerView",
+    "DeleteConfirmDialog",
+    "MainWindow",
+    "main",
+]
+
+# -----------------------------------------------------------------------------
+# Main Application Window
+# -----------------------------------------------------------------------------
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings_mgr = SettingsManager()
+        self.action_engine = PCActionEngine()
+        self.telemetry = TelemetryService()
+        self.disk_analyzer = DiskAnalyzerService()
+        self.ai_core = AssistantAICore(self.settings_mgr, self.action_engine, self.telemetry)
+        self.todo_service = self.ai_core.todo_service
+        self.scenario_manager = self.ai_core.scenario_manager
+        self.config_mgr = global_config_mgr
+        self.computer_name = self.config_mgr.get("computer_name", self.settings_mgr.get_computer_name())
+        self.user_name = self.config_mgr.get("user_name", self.settings_mgr.get_user_name())
+        self.toast = None
+        self.worker = None
+        self.sidebar_buttons = []
+        self.sidebar_btn_registry = []
+
+        # Voice Hands-Free state (openWakeWord + Silero VAD + STT/TTS)
+        self.voice_listener = None
+        self.stt_worker = None
+        self._retired_stt_workers = []
+        self._pending_wake_wav = None
+        self.tts_speaker = None
+        self.tray_icon = None
+        self._voice_state = "off"
+        self._voice_state_detail = ""
+        self._last_prompt_was_voice = False
+        self._manual_listen_pending = False
+        self._warned_missing_wakeword = False
+        self._is_closing = False
+
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setWindowTitle("NoiraLimai — Помощница для ПК v2.0")
+        ico_file = Path(__file__).resolve().parent / "nl_assistant.ico"
+        if not ico_file.exists():
+            ico_file = Path(__file__).resolve().parent / "im_assistant.ico"
+        if not ico_file.exists():
+            ico_file = Path(__file__).resolve().parent / "assistant.ico"
+        if ico_file.exists():
+            self.setWindowIcon(QIcon(str(ico_file)))
+        self.resize(1140, 750)
+        self.setMinimumSize(960, 640)
+
+        self._build_ui()
+        self._start_telemetry_timer()
+        self._start_todo_timer()
+
+        # Resizing grip at bottom-right corner
+        self.size_grip = QSizeGrip(self)
+        self.size_grip.setFixedSize(16, 16)
+        self.size_grip.setStyleSheet("background: transparent;")
+
+        # Фоновая проверка и регистрация актуального автозапуска Windows
+        QTimer.singleShot(2000, self._ensure_autorun_registered)
+
+        # Фоновый запуск и монитор событий Telegram-бота (DialogBridge)
+        QTimer.singleShot(2500, self._check_telegram_bot_autostart)
+        self._start_telegram_bot_bridge_watcher()
+
+        # Фоновый монитор событий Discord-бота (двухсторонний мост)
+        self._start_discord_bot_bridge_watcher()
+
+        # Фоновый монитор входящей почты Gmail
+        self._start_gmail_monitor()
+
+        # Фоновый автозапуск Discord-бота (если включен в настройках)
+        QTimer.singleShot(3000, self._check_discord_bot_autostart)
+
+        # Проверка работоспособности Gemini API Key и обновление индикатора в шапке
+        self._gemini_probe_worker = None
+        self._gemini_pill_state = "checking"
+        self._last_gemini_probe_ts = 0.0
+        self._last_gemini_probe_key = ""
+        self._refresh_gemini_pill_initial()
+        QTimer.singleShot(450, lambda: self._check_gemini_health_async(force=True))
+
+        self._gemini_health_timer = QTimer(self)
+        self._gemini_health_timer.setInterval(180_000)
+        self._gemini_health_timer.timeout.connect(lambda: self._check_gemini_health_async(force=True))
+        self._gemini_health_timer.start()
+
+        # Инициализация системного трея и голосового режима (Hands-Free по настройке)
+        self._init_voice_pipeline()
+
+    def _ensure_autorun_registered(self):
+        try:
+            from add_to_autorun import configure_autorun
+            configure_autorun()
+            emit_event("noira", "INFO", "Autorun", "Проверка автозапуска Windows выполнена")
+        except Exception as exc:
+            emit_error("noira", "Autorun", "Ошибка проверки автозапуска Windows", exc=exc)
+
+    def _check_telegram_bot_autostart(self):
+        try:
+            from telegram_bot_service import global_tg_bot_service
+            from integrations_manager import global_integrations_mgr
+            tg_bot_cfg = global_integrations_mgr.get_telegram_bot()
+            if not tg_bot_cfg.get("user_stopped", False) and tg_bot_cfg.get("autostart_with_app", True):
+                if not global_tg_bot_service.is_running():
+                    emit_event("telegram", "INFO", "TelegramAutostart", "Автозапуск фонового Telegram-бота...")
+                    ok, msg = global_tg_bot_service.start_bot()
+                    if ok:
+                        emit_event("telegram", "SUCCESS", "TelegramAutostart", "Telegram-бот запущен в фоне", msg)
+                        self.show_toast("Telegram-бот запущен", "Фоновый бот управления ПК готов к работе.", SVG_BOT)
+                    else:
+                        emit_event("telegram", "WARNING", "TelegramAutostart", "Не удалось запустить Telegram-бот", msg)
+        except Exception as exc:
+            emit_error("telegram", "TelegramAutostart", "Исключение при автозапуске Telegram-бота", exc=exc)
+
+    def _check_discord_bot_autostart(self):
+        try:
+            from discord_service import global_discord_service
+            from integrations_manager import global_integrations_mgr
+            dc_cfg = global_integrations_mgr.get_discord()
+            if dc_cfg.get("enabled", False) and dc_cfg.get("autostart", False):
+                token = dc_cfg.get("token_or_webhook", "").strip()
+                if token and not global_discord_service.is_running():
+                    emit_event("discord", "INFO", "DiscordAutostart", "Автозапуск фонового Discord-бота...")
+                    ok, msg = global_discord_service.start_bot()
+                    if ok:
+                        emit_event("discord", "SUCCESS", "DiscordAutostart", "Discord-бот запущен в фоне", msg)
+                        self.show_toast("Discord-бот запущен", "Фоновый Discord-бот (музыка и стрим) готов к работе.", SVG_DISCORD)
+                    else:
+                        emit_event("discord", "WARNING", "DiscordAutostart", "Не удалось запустить Discord-бот", msg)
+        except Exception as exc:
+            emit_error("discord", "DiscordAutostart", "Исключение при автозапуске Discord-бота", exc=exc)
+
+    def _start_discord_bot_bridge_watcher(self):
+        self._discord_bridge_timer = QTimer(self)
+        self._discord_bridge_timer.setInterval(600)
+        self._discord_bridge_timer.timeout.connect(self._poll_discord_bot_bridge)
+        self._discord_bridge_timer.start()
+
+    def _poll_discord_bot_bridge(self):
+        try:
+            from discord_service import global_discord_service
+            events = global_discord_service.get_pending_incoming_events()
+            for ev in events:
+                emit_event(
+                    "discord",
+                    "INFO",
+                    "DiscordBridge",
+                    f"Входящее событие ({ev.get('type', 'event')}): {ev.get('author', '?')}",
+                    ev.get("content", "")[:140],
+                )
+                self._handle_incoming_discord_event(ev)
+        except Exception as exc:
+            emit_error("discord", "DiscordBridge", "Ошибка чтения входящего моста Discord", exc=exc)
+
+    def _handle_incoming_discord_event(self, ev: dict):
+        """Обрабатывает входящее событие из Discord (сообщение, команда или AI-ответ)."""
+        ev_type = ev.get("type", "")
+        author = ev.get("author", "Пользователь")
+        ch_name = ev.get("channel_name", "чат")
+        content = ev.get("content", "").strip()
+        reply = ev.get("reply", "")
+
+        # 1. Показываем всплывающее уведомление (Toast)
+        if ev_type == "discord_to_telegram":
+            self.show_toast(
+                f"Discord ➡️ Telegram (#{ch_name})",
+                f"{author}: {content[:60]}",
+                SVG_DISCORD
+            )
+        elif ev_type in ("ai_chat", "say"):
+            self.show_toast(
+                f"Discord (#{ch_name})",
+                f"{author}: {content[:60]}",
+                SVG_DISCORD
+            )
+        elif ev_type == "command":
+            self.show_toast(
+                f"Discord команда (#{ch_name})",
+                f"{author}: {content[:60]}",
+                SVG_DISCORD
+            )
+
+        # 2. Добавляем карточки в чат диалога NoiraLimai
+        if content:
+            card_prefix = "📱 [Discord ➡️ Telegram]" if ev_type == "discord_to_telegram" else f"🎮 [{author} в Discord #{ch_name}]"
+            user_card = UserMessageCard(f"{card_prefix}:\n{content}")
+            if hasattr(self, "chat_vbox") and self.chat_vbox is not None:
+                self.chat_vbox.addWidget(user_card)
+                if reply:
+                    ai_card = AIMessageCard(reply, intent="DISCORD")
+                    self.chat_vbox.addWidget(ai_card)
+                self._scroll_to_bottom()
+
+    def _start_telegram_bot_bridge_watcher(self):
+        self._bridge_timer = QTimer(self)
+        self._bridge_timer.setInterval(500)
+        self._bridge_timer.timeout.connect(self._poll_telegram_bot_bridge)
+        self._bridge_timer.start()
+
+    def _poll_telegram_bot_bridge(self):
+        try:
+            # 1. Принимаем входящие команды из Telegram и передаем в диалог NoiraLimai
+            self._process_incoming_telegram_bridge()
+
+            from telegram_bot_service import global_tg_bot_service
+            new_events = global_tg_bot_service.get_new_events()
+            for ev in new_events:
+                cmd = ev.get("command", "")
+                if cmd and cmd != "access_requested":
+                    self.show_toast(
+                        "Telegram-управление",
+                        f"Выполнена команда: {cmd}",
+                        SVG_BOT
+                    )
+
+            # Фоновый watchdog: держит бота активным 24/7 без необходимости открывать консоль
+            self._tg_bot_watchdog_ticks = getattr(self, "_tg_bot_watchdog_ticks", 0) + 1
+            if self._tg_bot_watchdog_ticks >= 20:  # каждые 10 секунд (20 * 500мс)
+                self._tg_bot_watchdog_ticks = 0
+                from integrations_manager import global_integrations_mgr
+                tg_bot_cfg = global_integrations_mgr.get_telegram_bot()
+                if not tg_bot_cfg.get("user_stopped", False) and not getattr(global_tg_bot_service, "_user_manually_stopped", False) and tg_bot_cfg.get("autostart_with_app", True) and global_tg_bot_service.is_bot_session_present() and global_tg_bot_service.get_master_password():
+                    if not global_tg_bot_service.is_running():
+                        ok, _ = global_tg_bot_service.start_bot()
+                        if ok:
+                            if hasattr(self, "integrations_view") and self.integrations_view is not None:
+                                self.integrations_view._update_tg_bot_status()
+        except Exception:
+            pass
+
+    def _process_incoming_telegram_bridge(self):
+        """Проверяет tg_incoming.json и передает команды в диалог приложения."""
+        try:
+            from telegram_bot_service import TGBOT_DIR
+            req_file = TGBOT_DIR / "tg_incoming.json"
+            if not req_file.exists():
+                return
+            raw = req_file.read_text(encoding="utf-8").strip()
+            if not raw:
+                return
+            requests = json.loads(raw)
+            if isinstance(requests, dict):
+                requests = [requests]
+            if not isinstance(requests, list) or not requests:
+                return
+
+            pending = [r for r in requests if r.get("status") == "pending"]
+            if not pending:
+                return
+
+            req = pending[0]
+            remaining = [r for r in requests if r.get("id") != req.get("id")]
+            req_file.write_text(json.dumps(remaining, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            self._execute_remote_telegram_command(req)
+        except Exception:
+            pass
+
+    def _execute_remote_telegram_command(self, req: dict):
+        """Передает сообщение в диалог NoiraLimai, выполняет команду и отправляет ответ в Telegram."""
+        text = req.get("text", "").strip()
+        if not text:
+            return
+
+        sender = req.get("sender_username") or req.get("sender_name") or "Telegram"
+
+        # Переключаемся на вкладку «Диалог», если открыты другие вкладки
+        if hasattr(self, "stacked_widget") and hasattr(self, "chat_view_container"):
+            if self.stacked_widget.currentWidget() != self.chat_view_container:
+                self.stacked_widget.setCurrentWidget(self.chat_view_container)
+
+        # 1. Добавляем карточку пользователя в чат диалога NoiraLimai
+        user_card = UserMessageCard(f"📱 [{sender} в Telegram]:\n{text}")
+        self.chat_vbox.addWidget(user_card)
+        self._scroll_to_bottom()
+
+        # 2. Добавляем карточку индикатора набора
+        typing_card = TypingIndicatorCard()
+        self.chat_vbox.addWidget(typing_card)
+        self._scroll_to_bottom()
+
+        worker = TelegramRemoteWorker(text, self.ai_core)
+
+        def on_done(res: dict):
+            # Удаляем индикатор набора
+            try:
+                self.chat_vbox.removeWidget(typing_card)
+                typing_card.deleteLater()
+            except Exception:
+                pass
+
+            reply_text = res.get("text", "") or "✅ Команда выполнена."
+            intent = res.get("intent", "OFFLINE")
+            act_res = res.get("action_result")
+            media_path = res.get("media_path") or (act_res.get("file_path") if isinstance(act_res, dict) else None)
+
+            # Добавляем карточку ответа NoiraLimai в диалог
+            ai_card = AIMessageCard(reply_text, intent=intent)
+            self.chat_vbox.addWidget(ai_card)
+            self._scroll_to_bottom()
+
+            # Обновляем To-Do или интерфейс, если создана задача
+            if hasattr(self, "todo_view"):
+                self.todo_view.refresh_view()
+
+            # Записываем ответ для Telegram-бота
+            from telegram_bot_service import TGBOT_DIR, global_tg_bot_service
+            resp_file = TGBOT_DIR / "tg_responses.json"
+            responses = []
+            if resp_file.exists():
+                try:
+                    responses = json.loads(resp_file.read_text(encoding="utf-8"))
+                except Exception:
+                    responses = []
+
+            from datetime import datetime as dt_cls
+            responses.append({
+                "req_id": req.get("id"),
+                "chat_id": req.get("chat_id"),
+                "reply_text": reply_text,
+                "media_path": media_path,
+                "status": "completed",
+                "timestamp": dt_cls.now().isoformat()
+            })
+            try:
+                resp_file.write_text(json.dumps(responses, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+            # Записываем в журнал интеграций
+            global_tg_bot_service.log_executed_command(text, status="completed")
+
+            if hasattr(self, "_tg_remote_workers") and worker in self._tg_remote_workers:
+                try:
+                    self._tg_remote_workers.remove(worker)
+                except ValueError:
+                    pass
+
+        worker.finished_with_result.connect(on_done)
+        if not hasattr(self, "_tg_remote_workers"):
+            self._tg_remote_workers = []
+        self._tg_remote_workers.append(worker)
+        worker.start()
+
+    def _start_gmail_monitor(self):
+        """Запускает или перезапускает фоновый таймер проверки почты Gmail."""
+        try:
+            from integrations_manager import global_integrations_mgr
+            gm_cfg = global_integrations_mgr.get_gmail(reload_from_disk=True)
+            enabled = bool(gm_cfg.get("enabled", False))
+            interval_min = int(gm_cfg.get("check_interval_min", 2))
+
+            if not hasattr(self, "_gmail_timer") or self._gmail_timer is None:
+                self._gmail_timer = QTimer(self)
+                self._gmail_timer.timeout.connect(self._check_gmail_tick)
+
+            self._gmail_timer.stop()
+            if enabled:
+                ms = max(interval_min, 1) * 60 * 1000
+                self._gmail_timer.setInterval(ms)
+                self._gmail_timer.start()
+                # Первичная проверка через 4 секунды после старта/сохранения
+                QTimer.singleShot(4000, self._check_gmail_tick)
+        except Exception:
+            pass
+
+    def _check_gmail_tick(self):
+        """Выполняет периодическую проверку ящика Gmail в фоновом потоке."""
+        try:
+            from integrations_manager import global_integrations_mgr
+            from gmail_service import GmailCheckWorker, load_seen_message_ids
+
+            gm_cfg = global_integrations_mgr.get_gmail(reload_from_disk=True)
+            if not gm_cfg.get("enabled", False):
+                return
+
+            email_addr = gm_cfg.get("email", "").strip()
+            app_pass = gm_cfg.get("app_password", "").strip()
+            if not email_addr or not app_pass:
+                return
+
+            if hasattr(self, "_bg_gmail_worker") and self._bg_gmail_worker is not None:
+                if self._bg_gmail_worker.isRunning():
+                    return
+
+            seen = load_seen_message_ids()
+            self._bg_gmail_worker = GmailCheckWorker(email_addr, app_pass, seen)
+            self._bg_gmail_worker.new_emails_found.connect(self._on_gmail_new_emails)
+            self._bg_gmail_worker.start()
+        except Exception:
+            pass
+
+    def _on_gmail_new_emails(self, new_emails: list):
+        """Обрабатывает входящие письма: выводит в диалог NoiraLimai и отправляет в Telegram юзеру-хозяину бота."""
+        try:
+            from integrations_manager import global_integrations_mgr
+            from gmail_service import notify_telegram_owner, play_gmail_notification_sound
+
+            from shared import read_env_var
+
+            gm_cfg = global_integrations_mgr.get_gmail()
+            notify_dialog = bool(gm_cfg.get("notify_dialog", True))
+            notify_tg = bool(gm_cfg.get("notify_telegram", True))
+            sound_enabled = bool(gm_cfg.get("sound_enabled", True))
+            owner_username = gm_cfg.get("owner_username", "")
+            raw_chat_id = gm_cfg.get("owner_chat_id") or read_env_var("TELEGRAM_OWNER_ID", "0")
+            try:
+                owner_chat_id = int(raw_chat_id)
+            except (TypeError, ValueError):
+                owner_chat_id = 0
+
+            for em in new_emails:
+                # 1. Вывод карточки письма в диалог NoiraLimai
+                if notify_dialog:
+                    card_text = (
+                        f"📧 **Новое письмо в Gmail!**\n\n"
+                        f"👤 **От:** {em.sender_name} (`{em.sender_email}`)\n"
+                        f"📌 **Тема:** {em.subject}\n"
+                        f"🕒 **Время:** {em.date_str}\n\n"
+                        f"📝 **Краткое содержание:**\n"
+                        f"{em.snippet}"
+                    )
+                    ai_card = AIMessageCard(card_text, intent="OFFLINE")
+                    self.chat_vbox.addWidget(ai_card)
+                    self._scroll_to_bottom()
+                    self.show_toast("Новое письмо Gmail", f"{em.sender_name}: {em.subject}", SVG_GMAIL)
+
+                # 2. Звуковой сигнал
+                if sound_enabled:
+                    play_gmail_notification_sound()
+
+                # 3. Отправка уведомления в Telegram юзеру-хозяину бота
+                if notify_tg:
+                    notify_telegram_owner(em, owner_username=owner_username, owner_chat_id=owner_chat_id)
+        except Exception:
+            pass
+
+    def _on_gmail_status_report(self, text: str):
+        """Отображает отчет о ручной проверке почты в чате диалога."""
+        try:
+            ai_card = AIMessageCard(text, intent="OFFLINE")
+            self.chat_vbox.addWidget(ai_card)
+            self._scroll_to_bottom()
+        except Exception:
+            pass
+
+    def resizeEvent(self, event: QtGui.QResizeEvent):
+        super().resizeEvent(event)
+        if hasattr(self, "size_grip"):
+            self.size_grip.move(self.width() - 16, self.height() - 16)
+
+    def changeEvent(self, event: QtCore.QEvent):
+        if event.type() == QtCore.QEvent.WindowStateChange:
+            is_max = self.isMaximized()
+            if hasattr(self, "custom_titlebar"):
+                self.custom_titlebar.max_btn.setText("❐" if is_max else "□")
+            if hasattr(self, "size_grip"):
+                self.size_grip.setVisible(not is_max)
+        super().changeEvent(event)
+
+    def closeEvent(self, event: QtGui.QCloseEvent):
+        self._is_closing = True
+        for t_attr in ("telemetry_timer", "todo_timer", "_gemini_health_timer"):
+            t_obj = getattr(self, t_attr, None)
+            if t_obj is not None:
+                try:
+                    t_obj.stop()
+                except Exception:
+                    pass
+        self._stop_voice_listener()
+        if getattr(self, "tts_speaker", None) and self.tts_speaker.isRunning():
+            self.tts_speaker.stop_speaking()
+            self.tts_speaker.wait(1200)
+        global_xtts_client.stop_worker()
+        if getattr(self, "tray_icon", None):
+            self.tray_icon.hide()
+        super().closeEvent(event)
+
+    def _build_ui(self):
+        central_widget = QWidget()
+        central_widget.setObjectName("CentralWidget")
+        self.setCentralWidget(central_widget)
+
+        window_vbox = QVBoxLayout(central_widget)
+        window_vbox.setContentsMargins(0, 0, 0, 0)
+        window_vbox.setSpacing(0)
+
+        # 0. Custom Title Bar (Pure Black #000000)
+        self.custom_titlebar = CustomTitleBar(self)
+        window_vbox.addWidget(self.custom_titlebar)
+
+        # Body container (Sidebar + Main Work Area)
+        body_widget = QWidget()
+        body_layout = QHBoxLayout(body_widget)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+
+        # 1. Left Sidebar
+        sidebar = self._build_sidebar()
+        body_layout.addWidget(sidebar)
+
+        # 2. Right Main Work Area
+        main_work_area = QWidget()
+        main_layout = QVBoxLayout(main_work_area)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # 2.1 Header
+        header = self._build_header()
+        main_layout.addWidget(header)
+
+        # Dedicated 1px solid #141414 line under Header
+        header_sep = QFrame()
+        header_sep.setFixedHeight(1)
+        header_sep.setStyleSheet("background-color: #141414; border: none;")
+        main_layout.addWidget(header_sep)
+
+        # 2.2 Stacked Widget with 60 FPS transitions
+        self.stacked_widget = AnimatedStackedWidget()
+
+        # Page 0: Chat View (Scroll Area + Bottom Input Bar)
+        chat_page = QWidget()
+        chat_page_layout = QVBoxLayout(chat_page)
+        chat_page_layout.setContentsMargins(0, 0, 0, 0)
+        chat_page_layout.setSpacing(0)
+
+        self.chat_scroll = SmoothScrollArea()
+        self.chat_scroll.setObjectName("ChatScrollArea")
+        self.chat_scroll.setWidgetResizable(True)
+        self.chat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        self.chat_container = QWidget()
+        self.chat_container.setObjectName("ChatContainerWidget")
+        self.chat_vbox = QVBoxLayout(self.chat_container)
+        self.chat_vbox.setContentsMargins(32, 20, 32, 20)
+        self.chat_vbox.setSpacing(14)
+        self.chat_vbox.setAlignment(Qt.AlignTop)
+
+        self.chat_scroll.setWidget(self.chat_container)
+        chat_page_layout.addWidget(self.chat_scroll, 1)
+
+        input_bar = self._build_input_bar()
+        chat_page_layout.addWidget(input_bar)
+
+        self.stacked_widget.addWidget(chat_page)
+
+        # Page 1: Utilities View
+        self.utilities_mgr = UtilitiesManager()
+        self.utilities_view = UtilitiesView(self.utilities_mgr, self)
+        self.utilities_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.utilities_view.toast_requested.connect(self.show_toast)
+        self.stacked_widget.addWidget(self.utilities_view)
+
+        # Page 2: Memory Cleaner View
+        self.memory_view = MemoryCleanerView(self.action_engine, self)
+        self.memory_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.memory_view.toast_requested.connect(self.show_toast)
+        self.stacked_widget.addWidget(self.memory_view)
+
+        # Page 3: Disk Cleaner View
+        self.disk_view = DiskCleanerView(self.disk_analyzer, self)
+        self.disk_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.disk_view.toast_requested.connect(self.show_toast)
+        self.stacked_widget.addWidget(self.disk_view)
+
+        # Page 4: Todo View
+        self.todo_view = TodoListView(self.todo_service, self)
+        self.todo_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.todo_view.toast_requested.connect(self.show_toast)
+        self.stacked_widget.addWidget(self.todo_view)
+
+        # Page 5: Scenario View
+        self.scenario_view = ScenarioMainView(self.scenario_manager, self)
+        self.scenario_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.scenario_view.toast_requested.connect(self.show_toast)
+        self.stacked_widget.addWidget(self.scenario_view)
+
+        # Page 6: Settings View
+        self.settings_view = SettingsMainView(self.config_mgr, self, settings_mgr=self.settings_mgr)
+        self.settings_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.settings_view.toast_requested.connect(self.show_toast)
+        self.settings_view.voice_settings_changed.connect(self._on_voice_settings_changed)
+        self.settings_view.tts_settings_changed.connect(self._on_tts_settings_changed)
+        self.stacked_widget.addWidget(self.settings_view)
+
+        # Page 7: Integrations View
+        self.integrations_mgr = global_integrations_mgr
+        self.integrations_view = IntegrationsMainView(self.integrations_mgr, self)
+        self.integrations_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.integrations_view.toast_requested.connect(self.show_toast)
+        self.integrations_view.settings_saved.connect(self._start_gmail_monitor)
+        self.integrations_view.settings_saved.connect(lambda: self._check_gemini_health_async(force=False))
+        self.integrations_view.gemini_status_changed.connect(self._on_integrations_gemini_status)
+        self.integrations_view.new_email_received.connect(lambda em: self._on_gmail_new_emails([em]))
+        self.integrations_view.manual_check_report.connect(self._on_gmail_status_report)
+        self.stacked_widget.addWidget(self.integrations_view)
+
+        main_layout.addWidget(self.stacked_widget, 1)
+
+        body_layout.addWidget(main_work_area, 1)
+        window_vbox.addWidget(body_widget, 1)
+
+    # -------------------------------------------------------------------------
+    # Sidebar Construction
+    # -------------------------------------------------------------------------
+    def _build_sidebar(self) -> QWidget:
+        self.sidebar_frame = QFrame()
+        self.sidebar_frame.setObjectName("SidebarContainer")
+        self.sidebar_frame.setFixedWidth(250)
+        self._sidebar_collapsed = False
+
+        layout = QVBoxLayout(self.sidebar_frame)
+        layout.setContentsMargins(12, 14, 12, 14)
+        layout.setSpacing(6)
+
+        # Brand Header (NL logo + Noiralimai title + collapse toggle)
+        self.brand_header_widget = QWidget()
+        brand_layout = QHBoxLayout(self.brand_header_widget)
+        brand_layout.setContentsMargins(4, 0, 4, 0)
+        brand_layout.setSpacing(10)
+
+        # NL Badge (34x34px, gradient #7C3AED -> #6366F1, rounded 10px, bold white NL)
+        self.logo = QLabel("NL")
+        self.logo.setFixedSize(34, 34)
+        self.logo.setAlignment(Qt.AlignCenter)
+        self.logo.setCursor(Qt.PointingHandCursor)
+        self.logo.setToolTip("Noiralimai PC Control (нажмите для сворачивания / разворачивания)")
+        self.logo.setStyleSheet("""
+            QLabel {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7C3AED, stop:1 #6366F1);
+                color: #FFFFFF;
+                font-size: 13px;
+                font-weight: 800;
+                border-radius: 10px;
+                letter-spacing: 0.5px;
+            }
+        """)
+        self.logo.mousePressEvent = lambda e: self._toggle_sidebar()
+        brand_layout.addWidget(self.logo)
+
+        self.brand_text_container = QWidget()
+        brand_text_vbox = QVBoxLayout(self.brand_text_container)
+        brand_text_vbox.setContentsMargins(0, 0, 0, 0)
+        brand_text_vbox.setSpacing(1)
+        self.brand_title_lbl = QLabel("Noiralimai")
+        self.brand_title_lbl.setObjectName("BrandTitle")
+        self.brand_sub_lbl = QLabel("PC Control v2.0")
+        self.brand_sub_lbl.setObjectName("BrandSubtitle")
+        brand_text_vbox.addWidget(self.brand_title_lbl)
+        brand_text_vbox.addWidget(self.brand_sub_lbl)
+        brand_layout.addWidget(self.brand_text_container, 1)
+
+        # Collapse Button (Shown when expanded at the right of the header)
+        self.collapse_btn_expanded = QPushButton("◨")
+        self.collapse_btn_expanded.setFixedSize(26, 26)
+        self.collapse_btn_expanded.setCursor(Qt.PointingHandCursor)
+        self.collapse_btn_expanded.setToolTip("Свернуть боковую панель")
+        self.collapse_btn_expanded.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 8px;
+                color: #94A3B8;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                background: #191C29;
+                color: #FFFFFF;
+                border-color: #7C3AED;
+            }
+        """)
+        self.collapse_btn_expanded.clicked.connect(self._toggle_sidebar)
+        brand_layout.addWidget(self.collapse_btn_expanded)
+
+        layout.addWidget(self.brand_header_widget)
+
+        # Expand Button in Collapsed Mode (Shown ONLY when collapsed, centered directly below the logo)
+        self.collapse_btn_collapsed = QPushButton("◧")
+        self.collapse_btn_collapsed.setFixedSize(30, 24)
+        self.collapse_btn_collapsed.setCursor(Qt.PointingHandCursor)
+        self.collapse_btn_collapsed.setToolTip("Развернуть боковую панель")
+        self.collapse_btn_collapsed.setStyleSheet("""
+            QPushButton {
+                background: rgba(255, 255, 255, 0.04);
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 6px;
+                color: #94A3B8;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                background: #191C29;
+                color: #FFFFFF;
+                border-color: #7C3AED;
+            }
+        """)
+        self.collapse_btn_collapsed.clicked.connect(self._toggle_sidebar)
+
+        self.collapsed_toggle_container = QWidget()
+        coll_layout = QHBoxLayout(self.collapsed_toggle_container)
+        coll_layout.setContentsMargins(0, 0, 0, 0)
+        coll_layout.setAlignment(Qt.AlignCenter)
+        coll_layout.addWidget(self.collapse_btn_collapsed)
+        self.collapsed_toggle_container.setVisible(False)
+        layout.addWidget(self.collapsed_toggle_container)
+
+        # Subtle separator
+        sep0 = QFrame()
+        sep0.setFixedHeight(1)
+        sep0.setStyleSheet("background-color: rgba(255, 255, 255, 0.05); border: none; margin: 4px 0px;")
+        layout.addWidget(sep0)
+
+        # Navigation section header
+        self.sec_label = QLabel("НАВИГАЦИЯ")
+        self.sec_label.setObjectName("SidebarSectionLabel")
+        layout.addWidget(self.sec_label)
+
+        # Navigation Container with Floating Sliding Tab Indicator
+        self.nav_container = QWidget()
+        self.nav_layout = QVBoxLayout(self.nav_container)
+        self.nav_layout.setContentsMargins(0, 0, 0, 0)
+        self.nav_layout.setSpacing(4)
+
+        # Dedicated Sliding Tab Indicator Pill
+        self.sliding_indicator = QWidget(self.nav_container)
+        self.sliding_indicator.setStyleSheet("""
+            background-color: #1C1F2E;
+            border-left: 3px solid #8B5CF6;
+            border-radius: 12px;
+        """)
+        self.sliding_indicator.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.sliding_indicator.lower()
+
+        self.sidebar_buttons = []
+        self.sidebar_btn_registry_full = []
+        nav_items = [
+            ("Диалог", SVG_CHAT),
+            ("Список дел", SVG_LIST),
+            ("Очистка RAM", SVG_RAM),
+            ("Очистка диска", SVG_DISK),
+            ("Утилиты", SVG_TOOLS),
+            ("Сценарии", SVG_SCENARIOS),
+        ]
+
+        for key_name, svg_markup in nav_items:
+            btn = QPushButton(f"  {key_name}")
+            btn.setProperty("class", "sidebar-btn")
+            btn.setFixedHeight(44)
+            is_active = (key_name == "Диалог")
+            btn.setProperty("active", "true" if is_active else "false")
+            icon_col = "#8B5CF6" if is_active else "#94A3B8"
+            btn.setIcon(create_svg_icon(svg_markup, icon_col, "#8B5CF6", 18))
+            btn.setIconSize(QSize(18, 18))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda checked, name=key_name, b=btn: self._on_sidebar_item_clicked(name, b))
+            self.nav_layout.addWidget(btn)
+            self.sidebar_buttons.append(btn)
+            self.sidebar_btn_registry_full.append((btn, key_name, svg_markup))
+
+        layout.addWidget(self.nav_container)
+        layout.addStretch()
+
+        # Quick System Uptime & Status Mini-Widget
+        self.uptime_card = QFrame()
+        self.uptime_card.setObjectName("SidebarUptimeCard")
+        uptime_layout = QVBoxLayout(self.uptime_card)
+        uptime_layout.setContentsMargins(12, 10, 12, 10)
+        uptime_layout.setSpacing(4)
+
+        uptime_hdr_layout = QHBoxLayout()
+        uptime_hdr_layout.setSpacing(6)
+        uptime_icon = QLabel()
+        uptime_icon.setPixmap(svg_to_pixmap(SVG_BOLT, "#8B5CF6", 13))
+        uptime_icon.setStyleSheet("background: transparent; border: none;")
+        uptime_hdr = QLabel("СИСТЕМА")
+        uptime_hdr.setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; background: transparent;")
+        uptime_hdr_layout.addWidget(uptime_icon)
+        uptime_hdr_layout.addWidget(uptime_hdr)
+        uptime_hdr_layout.addStretch()
+        uptime_layout.addLayout(uptime_hdr_layout)
+
+        uptime_val_layout = QHBoxLayout()
+        uptime_lbl = QLabel("Аптайм ПК:")
+        uptime_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent;")
+        self.uptime_val = QLabel("Загрузка...")
+        self.uptime_val.setStyleSheet("color: #8B5CF6; font-family: 'JetBrains Mono', 'Consolas', monospace; font-size: 11px; font-weight: 700; background: transparent;")
+        uptime_val_layout.addWidget(uptime_lbl)
+        uptime_val_layout.addStretch()
+        uptime_val_layout.addWidget(self.uptime_val)
+        uptime_layout.addLayout(uptime_val_layout)
+
+        status_sub = QLabel("● Службы NoiraLimai активны")
+        status_sub.setStyleSheet("color: #34D399; font-size: 10px; font-weight: 600; background: transparent;")
+        uptime_layout.addWidget(status_sub)
+
+        layout.addWidget(self.uptime_card)
+
+        # Telemetry Widget (Live CPU, RAM and GPU with sleek 4px gradient bars)
+        self.stats_card = QFrame()
+        self.stats_card.setObjectName("SidebarStatsCard")
+        stats_vbox = QVBoxLayout(self.stats_card)
+        stats_vbox.setContentsMargins(12, 10, 12, 10)
+        stats_vbox.setSpacing(6)
+
+        # Header: Activity Icon + Title
+        stats_hdr_layout = QHBoxLayout()
+        stats_hdr_layout.setSpacing(6)
+        stats_icon = QLabel()
+        stats_icon.setPixmap(svg_to_pixmap(SVG_ACTIVITY, "#94A3B8", 14))
+        stats_icon.setStyleSheet("background: transparent; border: none;")
+        stats_hdr = QLabel("МОНИТОРИНГ")
+        stats_hdr.setObjectName("SidebarStatsTitle")
+        stats_hdr_layout.addWidget(stats_icon)
+        stats_hdr_layout.addWidget(stats_hdr)
+        stats_hdr_layout.addStretch()
+        stats_vbox.addLayout(stats_hdr_layout)
+
+        # CPU Row (Title on left, live % on right)
+        cpu_header = QHBoxLayout()
+        cpu_title = QLabel("Процессор (CPU)")
+        cpu_title.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent;")
+        self.cpu_val = QLabel("15%")
+        self.cpu_val.setStyleSheet("color: #8B5CF6; font-family: 'JetBrains Mono', 'Consolas', monospace; font-size: 11px; font-weight: 700; background: transparent;")
+        cpu_header.addWidget(cpu_title)
+        cpu_header.addStretch()
+        cpu_header.addWidget(self.cpu_val)
+        stats_vbox.addLayout(cpu_header)
+
+        self.cpu_bar = QProgressBar()
+        self.cpu_bar.setProperty("class", "sidebar-progress")
+        self.cpu_bar.setTextVisible(False)
+        self.cpu_bar.setRange(0, 100)
+        self.cpu_bar.setValue(15)
+        stats_vbox.addWidget(self.cpu_bar)
+
+        # RAM Row (Title on left, live % on right)
+        ram_header = QHBoxLayout()
+        ram_title = QLabel("Память (RAM)")
+        ram_title.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent;")
+        self.ram_val = QLabel("40%")
+        self.ram_val.setStyleSheet("color: #8B5CF6; font-family: 'JetBrains Mono', 'Consolas', monospace; font-size: 11px; font-weight: 700; background: transparent;")
+        ram_header.addWidget(ram_title)
+        ram_header.addStretch()
+        ram_header.addWidget(self.ram_val)
+        stats_vbox.addLayout(ram_header)
+
+        self.ram_bar = QProgressBar()
+        self.ram_bar.setProperty("class", "sidebar-progress")
+        self.ram_bar.setTextVisible(False)
+        self.ram_bar.setRange(0, 100)
+        self.ram_bar.setValue(40)
+        stats_vbox.addWidget(self.ram_bar)
+
+        # GPU Row (Title on left, live % on right)
+        gpu_header = QHBoxLayout()
+        gpu_title = QLabel("Видеокарта (GPU)")
+        gpu_title.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent;")
+        self.gpu_val = QLabel("0%")
+        self.gpu_val.setStyleSheet("color: #8B5CF6; font-family: 'JetBrains Mono', 'Consolas', monospace; font-size: 11px; font-weight: 700; background: transparent;")
+        gpu_header.addWidget(gpu_title)
+        gpu_header.addStretch()
+        gpu_header.addWidget(self.gpu_val)
+        stats_vbox.addLayout(gpu_header)
+
+        self.gpu_bar = QProgressBar()
+        self.gpu_bar.setProperty("class", "sidebar-progress")
+        self.gpu_bar.setTextVisible(False)
+        self.gpu_bar.setRange(0, 100)
+        self.gpu_bar.setValue(0)
+        stats_vbox.addWidget(self.gpu_bar)
+
+        layout.addWidget(self.stats_card)
+
+        # Exact 1px solid separator above «Настройки»
+        sep1 = QFrame()
+        sep1.setFixedHeight(1)
+        sep1.setStyleSheet("background-color: rgba(255, 255, 255, 0.05); border: none; margin: 4px 0px;")
+        layout.addWidget(sep1)
+
+        # Bottom pinned item: Настройки
+        self.settings_btn = QPushButton("  Настройки")
+        self.settings_btn.setProperty("class", "sidebar-btn")
+        self.settings_btn.setFixedHeight(44)
+        self.settings_btn.setIcon(create_svg_icon(SVG_SETTINGS, "#94A3B8", "#8B5CF6", 18))
+        self.settings_btn.setIconSize(QSize(18, 18))
+        self.settings_btn.setCursor(Qt.PointingHandCursor)
+        self.settings_btn.clicked.connect(lambda: self._on_sidebar_item_clicked("Настройки", self.settings_btn))
+        layout.addWidget(self.settings_btn)
+        self.sidebar_buttons.append(self.settings_btn)
+        self.sidebar_btn_registry_full.append((self.settings_btn, "Настройки", SVG_SETTINGS))
+
+        # Position indicator initially on first button after UI renders
+        QTimer.singleShot(60, lambda: self._move_sliding_indicator(self.sidebar_buttons[0], instant=True))
+
+        return self.sidebar_frame
+
+    def _toggle_sidebar(self):
+        """Collapses or expands the sidebar between 250px and 68px (icon-only mode) with 240ms InOutCubic animation."""
+        if hasattr(self, "_sidebar_anim_group") and self._sidebar_anim_group.state() == QParallelAnimationGroup.State.Running:
+            try:
+                self._sidebar_anim_group.stop()
+            except Exception:
+                pass
+
+        is_collapsed = getattr(self, "_sidebar_collapsed", False)
+        target_w = 250 if is_collapsed else 68
+        self._sidebar_collapsed = not is_collapsed
+
+        anim1 = QPropertyAnimation(self.sidebar_frame, b"minimumWidth", self)
+        anim1.setDuration(240)
+        anim1.setStartValue(self.sidebar_frame.width())
+        anim1.setEndValue(target_w)
+        anim1.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+        anim2 = QPropertyAnimation(self.sidebar_frame, b"maximumWidth", self)
+        anim2.setDuration(240)
+        anim2.setStartValue(self.sidebar_frame.width())
+        anim2.setEndValue(target_w)
+        anim2.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+        self._sidebar_anim_group = QParallelAnimationGroup(self)
+        self._sidebar_anim_group.addAnimation(anim1)
+        self._sidebar_anim_group.addAnimation(anim2)
+
+        def update_labels():
+            c = self._sidebar_collapsed
+            self.brand_text_container.setVisible(not c)
+            self.collapse_btn_expanded.setVisible(not c)
+            self.collapsed_toggle_container.setVisible(c)
+            self.sec_label.setVisible(not c)
+            if hasattr(self, "uptime_card"):
+                self.uptime_card.setVisible(not c)
+            self.stats_card.setVisible(not c)
+            for btn, orig_text, svg in self.sidebar_btn_registry_full:
+                btn.setText("" if c else f"  {orig_text}")
+                btn.setToolTip(orig_text if c else "")
+            if hasattr(self, "sliding_indicator"):
+                active_btn = next((b for b, t, s in self.sidebar_btn_registry_full if b.property("active") == "true"), None)
+                if active_btn:
+                    QTimer.singleShot(20, lambda: self._move_sliding_indicator(active_btn, instant=True))
+
+        if not is_collapsed:
+            update_labels()
+        self._sidebar_anim_group.finished.connect(update_labels)
+        self._sidebar_anim_group.start()
+
+    def _move_sliding_indicator(self, target_btn: QPushButton, instant: bool = False):
+        if not hasattr(self, "sliding_indicator") or not target_btn:
+            return
+        # If target button is settings_btn (outside nav_container), hide indicator
+        if target_btn not in self.sidebar_buttons[:6]:
+            self.sliding_indicator.hide()
+            return
+
+        self.sliding_indicator.show()
+        target_geom = target_btn.geometry()
+        if instant or not self.sliding_indicator.geometry().isValid() or self.sliding_indicator.width() <= 10:
+            self.sliding_indicator.setGeometry(target_geom)
+            return
+
+        if hasattr(self, "_indicator_anim") and self._indicator_anim:
+            try:
+                self._indicator_anim.stop()
+            except Exception:
+                pass
+
+        anim = QPropertyAnimation(self.sliding_indicator, b"geometry", self)
+        anim.setDuration(160)
+        anim.setStartValue(self.sliding_indicator.geometry())
+        anim.setEndValue(target_geom)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.start()
+        self._indicator_anim = anim
+
+    # -------------------------------------------------------------------------
+    # Header Construction
+    # -------------------------------------------------------------------------
+    def _build_header(self) -> QWidget:
+        header = QFrame()
+        header.setObjectName("HeaderContainer")
+        header.setFixedHeight(56)
+
+        layout = QHBoxLayout(header)
+        layout.setContentsMargins(18, 8, 18, 8)
+        layout.setSpacing(14)
+
+        # Left: Clickable Workspace Pill with clean monitor icon
+        display_pc = self.computer_name.capitalize() if self.computer_name else "PC-Assistant"
+        self.comp_btn = QPushButton(f"  {display_pc}")
+        self.comp_btn.setObjectName("ComputerNameButton")
+        self.comp_btn.setFixedHeight(28)
+        self.comp_btn.setIcon(create_svg_icon(SVG_MONITOR, "#9CA3AF", "#FFFFFF", 15))
+        self.comp_btn.setIconSize(QSize(15, 15))
+        self.comp_btn.setCursor(Qt.PointingHandCursor)
+        self.comp_btn.setToolTip("Нажмите для изменения имени компьютера")
+        self.comp_btn.setStyleSheet("""
+            #ComputerNameButton {
+                background-color: transparent;
+                border: none;
+                border-radius: 14px;
+                padding: 0 12px;
+                color: #9CA3AF;
+                font-size: 12px;
+                font-weight: 500;
+            }
+            #ComputerNameButton:hover {
+                background-color: rgba(255, 255, 255, 0.04);
+                color: #F3F4F6;
+            }
+        """)
+        self.comp_btn.clicked.connect(self._open_rename_dialog)
+        layout.addWidget(self.comp_btn)
+
+        # Center: System Status Pill with live PulsingStatusDot
+        layout.addStretch()
+        self.status_pill = QFrame()
+        self.status_pill.setObjectName("StatusBadge")
+        self.status_pill.setFixedHeight(28)
+        self.status_pill.setCursor(Qt.PointingHandCursor)
+        self.status_pill.installEventFilter(self)
+        status_pill_layout = QHBoxLayout(self.status_pill)
+        status_pill_layout.setContentsMargins(12, 0, 14, 0)
+        status_pill_layout.setSpacing(8)
+
+        self.status_dot = PulsingStatusDot(self.status_pill, size=14, color="#38BDF8")
+        status_pill_layout.addWidget(self.status_dot)
+
+        self.status_badge_lbl = QLabel("Система активна | Проверка Gemini...")
+        self.status_badge_lbl.setStyleSheet("color: #7DD3FC; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        status_pill_layout.addWidget(self.status_badge_lbl)
+        self._apply_gemini_status_pill("checking", "Инициализация проверки Gemini API Key...")
+        layout.addWidget(self.status_pill)
+        layout.addStretch()
+
+        # Voice State Pill (live IDLE/LISTENING/PROCESSING/SPEAKING indicator)
+        self.voice_header_pill = QPushButton("Голос: Выкл")
+        self.voice_header_pill.setObjectName("VoiceHeaderPill")
+        self.voice_header_pill.setFixedHeight(28)
+        self.voice_header_pill.setIcon(create_svg_icon(SVG_MIC, "#94A3B8", "#FFFFFF", 14))
+        self.voice_header_pill.setIconSize(QSize(14, 14))
+        self.voice_header_pill.setCursor(Qt.PointingHandCursor)
+        self.voice_header_pill.setToolTip("Нажмите для активации голосового ввода (или остановки речи)")
+        self.voice_header_pill.clicked.connect(self._on_voice_mic_clicked)
+        layout.addWidget(self.voice_header_pill)
+
+        # Voice Output (TTS) Quick Toggle Pill (включение/выключение озвучки голосовых ответов)
+        self.tts_toggle_pill = QPushButton("Озвучка: Вкл")
+        self.tts_toggle_pill.setObjectName("TtsTogglePill")
+        self.tts_toggle_pill.setFixedHeight(28)
+        self.tts_toggle_pill.setCursor(Qt.PointingHandCursor)
+        self.tts_toggle_pill.clicked.connect(self._on_tts_toggle_clicked)
+        self._apply_tts_toggle_ui()
+        layout.addWidget(self.tts_toggle_pill)
+
+        # Right: Integrations Button
+        self.user_btn = QPushButton("  Интеграции")
+        self.user_btn.setObjectName("UserProfileButton")
+        self.user_btn.setFixedHeight(30)
+        self.user_btn.setIcon(create_svg_icon(SVG_INTEGRATIONS, "#8B5CF6", "#FFFFFF", 15))
+        self.user_btn.setIconSize(QSize(15, 15))
+        self.user_btn.setCursor(Qt.PointingHandCursor)
+        self.user_btn.setStyleSheet("""
+            #UserProfileButton {
+                background-color: rgba(255, 255, 255, 0.04);
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 15px;
+                padding: 0 14px;
+                color: #E5E7EB;
+                font-size: 12px;
+                font-weight: 500;
+            }
+            #UserProfileButton:hover {
+                background-color: rgba(255, 255, 255, 0.08);
+                border-color: #7C3AED;
+                color: #FFFFFF;
+            }
+        """)
+        self.user_btn.clicked.connect(self._on_integrations_clicked)
+        layout.addWidget(self.user_btn)
+
+        return header
+
+    # -------------------------------------------------------------------------
+    # Bottom Input Bar Construction
+    # -------------------------------------------------------------------------
+    def _build_input_bar(self) -> QWidget:
+        container = QFrame()
+        container.setObjectName("InputBarContainer")
+
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(12)
+
+        # Multiline / responsive chat input
+        self.chat_input = ChatInputTextEdit()
+        self.chat_input.send_requested.connect(self._handle_send)
+        layout.addWidget(self.chat_input, 1)
+
+        # Voice Push-to-Talk / Hands-Free Indicator Button
+        self.voice_btn = QPushButton()
+        self.voice_btn.setObjectName("VoiceMicButton")
+        self.voice_btn.setFixedSize(42, 42)
+        self.voice_btn.setCursor(Qt.PointingHandCursor)
+        self.voice_btn.setIcon(create_svg_icon(SVG_MIC, "#94A3B8", "#FFFFFF", 18))
+        self.voice_btn.setIconSize(QSize(18, 18))
+        self.voice_btn.setToolTip("Голосовой ввод (Push-to-Talk / Hands-Free)")
+        self.voice_btn.clicked.connect(self._on_voice_mic_clicked)
+        layout.addWidget(self.voice_btn)
+
+        # Send Button with clean vector send icon
+        self.send_btn = QPushButton("  Отправить")
+        self.send_btn.setObjectName("SendButton")
+        self.send_btn.setIcon(create_svg_icon(SVG_SEND, "#FFFFFF", "#FFFFFF", 14))
+        self.send_btn.setIconSize(QSize(14, 14))
+        self.send_btn.setCursor(Qt.PointingHandCursor)
+        self.send_btn.clicked.connect(self._handle_send)
+        layout.addWidget(self.send_btn)
+
+        return container
+
+    # -------------------------------------------------------------------------
+    # Initial Starter Content
+    # -------------------------------------------------------------------------
+    def _add_starter_message(self):
+        # Initial starter message removed per user request
+        pass
+
+    # -------------------------------------------------------------------------
+    # Live Telemetry
+    # -------------------------------------------------------------------------
+    def _start_telemetry_timer(self):
+        self.telemetry_timer = QTimer(self)
+        self.telemetry_timer.setInterval(2500)
+        self.telemetry_timer.timeout.connect(self._update_telemetry)
+        self.telemetry_timer.start()
+        self._update_telemetry()
+
+    def _update_telemetry(self):
+        try:
+            snap = self.telemetry.get_snapshot()
+            cpu = max(1, min(100, int(snap.cpu_percent)))
+            ram = max(1, min(100, int(snap.ram_percent)))
+            gpu = max(0, min(100, int(snap.gpu_percent)))
+            cpu_t = int(snap.cpu_temp_c) if snap.cpu_temp_c > 0 else 42
+            gpu_t = int(snap.gpu_temp_c) if snap.gpu_temp_c > 0 else 35
+
+            self.cpu_bar.setValue(cpu)
+            self.cpu_val.setText(f"{cpu}% • {cpu_t}°C")
+            self.ram_bar.setValue(ram)
+            self.ram_val.setText(f"{ram}%")
+            self.gpu_bar.setValue(gpu)
+            self.gpu_val.setText(f"{gpu}% • {gpu_t}°C")
+
+            cpu_tt = f"AMD Ryzen 5 2600X\nНагрузка: {cpu}%\nТемпература: {cpu_t}°C\nЧастота: ~{int(snap.cpu_freq_mhz)} МГц"
+            self.cpu_bar.setToolTip(cpu_tt)
+            self.cpu_val.setToolTip(cpu_tt)
+
+            if snap.gpu_name:
+                tt = f"{snap.gpu_name}\nНагрузка: {gpu}%\nТемпература: {gpu_t}°C\nПамять: {snap.gpu_mem_used_mb} / {snap.gpu_mem_total_mb} МБ"
+                self.gpu_bar.setToolTip(tt)
+                self.gpu_val.setToolTip(tt)
+
+            # Live System Uptime calculation
+            if hasattr(self, "uptime_val") and psutil:
+                try:
+                    boot_t = psutil.boot_time()
+                    up_sec = int(time.time() - boot_t)
+                    hrs = up_sec // 3600
+                    mins = (up_sec % 3600) // 60
+                    self.uptime_val.setText(f"{hrs}ч {mins}м")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    # -------------------------------------------------------------------------
+    # Todo & Timers Engine
+    # -------------------------------------------------------------------------
+    def _start_todo_timer(self):
+        self.todo_timer = QTimer(self)
+        self.todo_timer.setInterval(1000)
+        self.todo_timer.timeout.connect(self._on_todo_tick)
+        self.todo_timer.start()
+
+    def _on_todo_tick(self):
+        try:
+            triggered = self.todo_service.tick_second()
+            if hasattr(self, "todo_view"):
+                self.todo_view.update_timers()
+            for t in triggered:
+                self._on_task_triggered(t)
+        except Exception:
+            pass
+
+    def _on_task_triggered(self, task: TaskItemDTO):
+        if task.notify_mode in ["sound_and_popup", "sound_only"]:
+            self.todo_service.ringer.start_ringing()
+
+        if task.notify_mode in ["sound_and_popup", "popup_only"]:
+            self.show_toast(
+                title="Время вышло!" if task.task_type == "timer" else "Сработал сигнал!",
+                message=f"{task.get_type_label()}: {task.title}",
+                icon_svg=SVG_INFO
+            )
+            dlg = AlarmTriggerDialog(task, self.todo_service, self)
+            dlg.exec()
+        elif task.notify_mode == "sound_only":
+            self.show_toast(
+                title="Звуковой сигнал!",
+                message=f"{task.get_type_label()}: {task.title}",
+                icon_svg=SVG_INFO
+            )
+
+        if hasattr(self, "todo_view"):
+            self.todo_view.refresh_view()
+
+    # -------------------------------------------------------------------------
+    # Toast Notification System
+    # -------------------------------------------------------------------------
+    def show_toast(self, title: str, message: str, icon_svg: str = SVG_INFO):
+        if self.toast:
+            try:
+                self.toast.close()
+            except Exception:
+                pass
+        self.toast = ToastNotification(self, title, message, icon_svg)
+        self.toast.show_toast(duration_ms=2800)
+
+    # -------------------------------------------------------------------------
+    # User Interactions & Handlers
+    # -------------------------------------------------------------------------
+    def _on_sidebar_item_clicked(self, name: str, button: QPushButton):
+        norm_name = name.upper().strip()
+        # Fast active state update: only repaint buttons that changed state
+        for btn, orig_text, svg_code in getattr(self, "sidebar_btn_registry_full", []):
+            is_target = (btn == button)
+            was_active = (btn.property("active") == "true")
+            if is_target != was_active:
+                btn.setProperty("active", "true" if is_target else "false")
+                btn.setIcon(create_svg_icon(svg_code, "#8B5CF6" if is_target else "#94A3B8", "#8B5CF6", 18))
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+
+        self._move_sliding_indicator(button)
+
+        # Tab switches execute instantly with zero UI freezing; heavy disk/RAM reads run asynchronously
+        if any(k in norm_name for k in ("УТИЛИТЫ", "UTILITIES")):
+            self.stacked_widget.setCurrentIndexAnimated(1)
+        elif any(k in norm_name for k in ("ОЧИСТКА RAM", "RAM", "CLEAN RAM")):
+            self.stacked_widget.setCurrentIndexAnimated(2)
+            QTimer.singleShot(160, self.memory_view.refresh_view)
+        elif any(k in norm_name for k in ("ДИАЛОГ", "CHAT")):
+            self.stacked_widget.setCurrentIndexAnimated(0)
+        elif any(k in norm_name for k in ("ОЧИСТКА ДИСКА", "ДИСК", "CLEAN DISK")):
+            self.stacked_widget.setCurrentIndexAnimated(3)
+            QTimer.singleShot(160, self.disk_view.refresh_drives)
+        elif any(k in norm_name for k in ("СПИСОК ДЕЛ", "TODO")):
+            self.stacked_widget.setCurrentIndexAnimated(4)
+            QTimer.singleShot(160, self.todo_view.refresh_view)
+        elif any(k in norm_name for k in ("СЦЕНАРИИ", "SCENARIOS")):
+            self.stacked_widget.setCurrentIndexAnimated(5)
+            QTimer.singleShot(160, self.scenario_view.refresh_view)
+        elif any(k in norm_name for k in ("НАСТРОЙКИ", "SETTINGS")):
+            self.stacked_widget.setCurrentIndexAnimated(6)
+            QTimer.singleShot(160, self.settings_view.refresh_view)
+        else:
+            self.show_toast(
+                title="Раздел в разработке",
+                message=f"Раздел «{name}» будет доступен в следующем обновлении.",
+                icon_svg=SVG_INFO
+            )
+
+    def _on_integrations_clicked(self):
+        self.stacked_widget.setCurrentIndexAnimated(7)
+        if hasattr(self, 'integrations_view'):
+            QTimer.singleShot(40, self.integrations_view.refresh_view)
+        for btn, orig_text, svg_code in getattr(self, "sidebar_btn_registry_full", []):
+            if btn.property("active") == "true":
+                btn.setProperty("active", "false")
+                btn.setIcon(create_svg_icon(svg_code, "#94A3B8", "#8B5CF6", 18))
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+        if hasattr(self, 'sliding_indicator'):
+            self.sliding_indicator.hide()
+
+    def _switch_to_chat(self):
+        self.stacked_widget.setCurrentIndexAnimated(0)
+        for btn, orig_text, svg_code in getattr(self, "sidebar_btn_registry_full", []):
+            is_chat = any(k in orig_text.upper() for k in ("ДИАЛОГ", "CHAT"))
+            was_active = (btn.property("active") == "true")
+            if is_chat != was_active:
+                btn.setProperty("active", "true" if is_chat else "false")
+                btn.setIcon(create_svg_icon(svg_code, "#8B5CF6" if is_chat else "#94A3B8", "#8B5CF6", 18))
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+            if is_chat:
+                self._move_sliding_indicator(btn)
+
+    def _open_rename_dialog(self):
+        dlg = RenameComputerDialog(self.computer_name, self)
+        dlg.name_changed.connect(self._on_computer_renamed)
+        dlg.exec()
+
+    def _on_computer_renamed(self, new_name: str):
+        self.computer_name = new_name
+        self.settings_mgr.set_computer_name(new_name)
+
+        self.comp_btn.setText(f"  {self.computer_name}")
+        self.show_toast(
+            title="Имя обновлено",
+            message=f"Отображаемое имя ПК изменено на: {new_name}",
+            icon_svg=SVG_CHECK
+        )
+        self._add_system_chat_note(f"Имя компьютера изменено на «{new_name}».")
+
+    def _open_user_profile_dialog(self):
+        dlg = UserProfileDialog(self.user_name, self.computer_name, self)
+        dlg.exec()
+
+    def _on_chip_clicked(self, query: str):
+        self.chat_input.setPlainText(query)
+        self._handle_send()
+
+    def _add_system_chat_note(self, text: str):
+        clean_text = text.replace("**", "").strip()
+        note = QLabel(f"— {clean_text} —")
+        note.setAlignment(Qt.AlignCenter)
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #94a3b8; font-size: 15px; font-weight: 500; margin: 8px 0; background: transparent;")
+        self.chat_vbox.addWidget(note)
+        self._scroll_to_bottom()
+
+    def _handle_send(self):
+        text = self.chat_input.toPlainText().strip()
+        if not text:
+            return
+        self.chat_input.clear()
+        self._submit_chat_prompt(text, from_voice=False)
+
+    def _submit_chat_prompt(self, text: str, from_voice: bool = False):
+        text = (text or "").strip()
+        if not text:
+            return
+
+        self._last_prompt_was_voice = bool(from_voice)
+        input_mode = "voice" if from_voice else "text"
+        self.send_btn.setEnabled(False)
+
+        # 1. Add user message with entrance animation
+        user_card = UserMessageCard(text)
+        self.chat_vbox.addWidget(user_card)
+        play_bubble_entrance(user_card)
+        self._scroll_to_bottom(force=True)
+
+        # 2. Если введена команда для Discord-бота (!say, !play, !status, !volume...)
+        if text.startswith("!") or text.startswith("/"):
+            try:
+                from discord_service import global_discord_service
+                ok, res_msg = global_discord_service.execute_command(text)
+                card_msg = (
+                    res_msg
+                    if from_voice
+                    else f"⚡ **Команда Discord передана боту:** `{text}`\n\n**Процесс выполнения:**\n1. Команда передана через мост Discord-сервиса.\n2. Результат: {res_msg}"
+                )
+                resp_card = AIMessageCard(card_msg, intent="DISCORD_CMD")
+                self.chat_vbox.addWidget(resp_card)
+                play_bubble_entrance(resp_card)
+                self._scroll_to_bottom(force=True)
+                self.send_btn.setEnabled(True)
+                self.chat_input.setFocus()
+                if self._last_prompt_was_voice:
+                    self._last_prompt_was_voice = False
+                    if self._is_tts_output_enabled():
+                        self._start_tts_reply(res_msg)
+                    else:
+                        self._finish_voice_turn()
+                return
+            except Exception as e_cmd:
+                logger.warning(f"Ошибка выполнения команды из чата: {e_cmd}")
+
+        # 3. Add typing indicator with entrance animation
+        self.typing_card = TypingIndicatorCard()
+        self.chat_vbox.addWidget(self.typing_card)
+        play_bubble_entrance(self.typing_card)
+        self._scroll_to_bottom(force=True)
+
+        # 4. Prepare active streaming AI card
+        self._current_ai_card = None
+
+        # 5. Launch background worker thread
+        self.worker = AIWorker(text, self.ai_core, input_mode=input_mode)
+        self.worker.chunk_received.connect(self._on_ai_chunk)
+        self.worker.stream_finished.connect(self._on_ai_stream_finished)
+        self.worker.response_ready.connect(self._on_ai_response)
+        self.worker.start()
+
+    def _ensure_streaming_card(self):
+        if not getattr(self, '_current_ai_card', None):
+            if hasattr(self, 'typing_card') and self.typing_card:
+                self.chat_vbox.removeWidget(self.typing_card)
+                self.typing_card.deleteLater()
+                self.typing_card = None
+            self._current_ai_card = AIMessageCard("", intent="STREAMING", is_streaming=True)
+            self._current_ai_card.text_step_updated.connect(lambda: self._scroll_to_bottom(force=False))
+            self.chat_vbox.addWidget(self._current_ai_card)
+            play_bubble_entrance(self._current_ai_card)
+            self._scroll_to_bottom(force=False)
+
+    def _on_ai_chunk(self, chunk: str):
+        self._ensure_streaming_card()
+        if self._current_ai_card:
+            self._current_ai_card.append_chunk(chunk)
+
+    def _on_ai_stream_finished(self):
+        if getattr(self, '_current_ai_card', None):
+            self._current_ai_card.mark_stream_finished()
+
+    def _on_ai_response(self, res_data):
+        # Remove typing indicator if still present
+        if hasattr(self, 'typing_card') and self.typing_card:
+            self.chat_vbox.removeWidget(self.typing_card)
+            self.typing_card.deleteLater()
+            self.typing_card = None
+
+        reply_text = ""
+        intent = "OFFLINE"
+        if isinstance(res_data, dict):
+            reply_text = res_data.get("text", "") or "✅ Ответ получен."
+            intent = res_data.get("intent", "OFFLINE")
+            g_status = res_data.get("gemini_status")
+            if g_status:
+                self._apply_gemini_status_pill(g_status, res_data.get("gemini_error", ""))
+                self._last_gemini_probe_ts = time.time()
+        else:
+            reply_text = str(res_data)
+            intent = "OFFLINE"
+
+        if not getattr(self, '_current_ai_card', None):
+            self._current_ai_card = AIMessageCard(reply_text, intent=intent, is_streaming=True)
+            self._current_ai_card.text_step_updated.connect(lambda: self._scroll_to_bottom(force=False))
+            self.chat_vbox.addWidget(self._current_ai_card)
+            play_bubble_entrance(self._current_ai_card)
+            self._current_ai_card.mark_stream_finished()
+        else:
+            self._current_ai_card.update_intent(intent)
+            self._current_ai_card.mark_stream_finished()
+
+        self._current_ai_card = None
+        self.send_btn.setEnabled(True)
+        self.chat_input.setFocus()
+        self._scroll_to_bottom(force=False)
+
+        # Если была создана задача через чат, обновляем список задач в реальном времени
+        if hasattr(self, "todo_view"):
+            self.todo_view.refresh_view()
+
+        # Если команда открыть настройки
+        if "открываю раздел «настройки»" in reply_text.lower():
+            for btn, svg_code in self.sidebar_btn_registry:
+                if any(k in btn.text() for k in ("НАСТРОЙКИ", "SETTINGS")):
+                    self._on_sidebar_item_clicked("НАСТРОЙКИ", btn)
+                    break
+
+        # Если команда открыть интеграции
+        if "открываю меню «интеграции»" in reply_text.lower():
+            self._on_integrations_clicked()
+
+        # Синхронизация переключателя озвучки, если статус изменила голосовая/текстовая команда
+        if isinstance(res_data, dict):
+            act_res = res_data.get("action_result")
+            if isinstance(act_res, dict) and "tts_enabled" in act_res:
+                self._set_tts_enabled(bool(act_res["tts_enabled"]), notify=False)
+
+        # Если запрос поступил голосом — озвучиваем (если озвучка включена) и возвращаем VoiceListener в IDLE
+        if self._last_prompt_was_voice:
+            self._last_prompt_was_voice = False
+            if self._is_tts_output_enabled():
+                self._start_tts_reply(reply_text)
+            else:
+                self._finish_voice_turn()
+
+    # -------------------------------------------------------------------------
+    # Voice Mode (Hands-Free Wake Word + Silero VAD + STT/TTS) Management
+    # -------------------------------------------------------------------------
+    def _is_tts_output_enabled(self) -> bool:
+        try:
+            return bool(self.settings_mgr.get_tts_settings().get("tts_enabled", True))
+        except Exception:
+            return True
+
+    def _apply_tts_toggle_ui(self, enabled: Optional[bool] = None):
+        is_on = self._is_tts_output_enabled() if enabled is None else bool(enabled)
+        if hasattr(self, "tts_toggle_pill"):
+            if is_on:
+                self.tts_toggle_pill.setText("Озвучка: Вкл")
+                self.tts_toggle_pill.setIcon(create_svg_icon(SVG_VOLUME_ON, "#A855F7", "#FFFFFF", 14))
+                self.tts_toggle_pill.setToolTip(
+                    "Голосовой помощник (озвучка): Вкл — нажмите, чтобы отключить озвучку голосовых запросов"
+                )
+                self.tts_toggle_pill.setStyleSheet("""
+                    #TtsTogglePill {
+                        background-color: rgba(139, 92, 246, 0.12);
+                        border: 1px solid rgba(139, 92, 246, 0.35);
+                        border-radius: 14px;
+                        padding: 0 11px;
+                        color: #C4B5FD;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                    #TtsTogglePill:hover {
+                        border: 1.5px solid #A855F7;
+                        color: #FFFFFF;
+                    }
+                """)
+            else:
+                self.tts_toggle_pill.setText("Озвучка: Выкл")
+                self.tts_toggle_pill.setIcon(create_svg_icon(SVG_VOLUME_OFF, "#64748B", "#FFFFFF", 14))
+                self.tts_toggle_pill.setToolTip(
+                    "Голосовой помощник (озвучка): Выкл — ответы на голосовые запросы выводятся только текстом"
+                )
+                self.tts_toggle_pill.setStyleSheet("""
+                    #TtsTogglePill {
+                        background-color: rgba(100, 116, 139, 0.10);
+                        border: 1px solid rgba(100, 116, 139, 0.25);
+                        border-radius: 14px;
+                        padding: 0 11px;
+                        color: #94A3B8;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                    #TtsTogglePill:hover {
+                        border: 1.5px solid #94A3B8;
+                        color: #FFFFFF;
+                    }
+                """)
+            self.tts_toggle_pill.setIconSize(QSize(14, 14))
+
+        if getattr(self, "tray_tts_action", None):
+            self.tray_tts_action.setText("Озвучка ответов: Вкл" if is_on else "Озвучка ответов: Выкл")
+
+    def _set_tts_enabled(self, enabled: bool, *, sync_settings_view: bool = True, notify: bool = True):
+        is_on = bool(enabled)
+        self.settings_mgr.update_tts_settings(tts_enabled=is_on)
+        if sync_settings_view and hasattr(self, "settings_view") and hasattr(self.settings_view, "tts_enabled_cb"):
+            cb = self.settings_view.tts_enabled_cb
+            was_blocked = cb.blockSignals(True)
+            cb.setChecked(is_on)
+            cb.blockSignals(was_blocked)
+            if hasattr(self.settings_view, "_refresh_voice_capabilities_banner"):
+                self.settings_view._refresh_voice_capabilities_banner()
+
+        self._apply_tts_toggle_ui(is_on)
+
+        if not is_on:
+            if getattr(self, "tts_speaker", None) and self.tts_speaker.isRunning():
+                self.tts_speaker.stop_speaking()
+            elif getattr(self, "_voice_state", "off") == STATE_SPEAKING:
+                self._finish_voice_turn()
+            if notify:
+                emit_event("noira", "INFO", "VoiceTTS", "Озвучка голосового помощника отключена (режим без звука)")
+        else:
+            if notify:
+                emit_event("noira", "SUCCESS", "VoiceTTS", "Озвучка голосового помощника включена")
+
+    def _on_tts_toggle_clicked(self):
+        new_state = not self._is_tts_output_enabled()
+        self._set_tts_enabled(new_state, sync_settings_view=True, notify=True)
+        self.show_toast(
+            "Озвучка ответов" if new_state else "Озвучка отключена",
+            "Ноира будет озвучивать ответы на голосовые запросы."
+            if new_state
+            else "Ноира больше не озвучивает ответы на голосовые запросы — только текст в чате.",
+            SVG_INFO,
+        )
+
+    def _on_tts_settings_changed(self, tts_cfg: dict):
+        is_on = bool(tts_cfg.get("tts_enabled", True)) if isinstance(tts_cfg, dict) else self._is_tts_output_enabled()
+        self._apply_tts_toggle_ui(is_on)
+        if not is_on and getattr(self, "tts_speaker", None) and self.tts_speaker.isRunning():
+            self.tts_speaker.stop_speaking()
+
+    def _prewarm_xtts_async(self):
+        if getattr(self, "_is_closing", False):
+            return
+        tts_cfg = resolve_xtts_config(self.settings_mgr.get_tts_settings())
+        if not tts_cfg.get("enabled") or not tts_cfg.get("tts_enabled", True):
+            return
+        if not global_xtts_client.is_configured(tts_cfg)[0]:
+            return
+        import threading
+
+        def _warm():
+            ok, info = global_xtts_client.ensure_worker_running(tts_cfg, startup_timeout=65.0)
+            if ok and isinstance(info, dict):
+                emit_event(
+                    "noira",
+                    "SUCCESS",
+                    "VoiceTTS",
+                    f"Coqui XTTS-v2 прогрет ({info.get('device')}, {tts_cfg.get('speaker')})",
+                )
+
+        threading.Thread(target=_warm, daemon=True, name="XTTSPrewarm").start()
+
+    def _init_voice_pipeline(self):
+        self._init_tray_icon()
+        self._apply_tts_toggle_ui()
+        voice_cfg = self.settings_mgr.get_voice_settings()
+        if voice_cfg.get("voice_handsfree_enabled", False):
+            self._apply_voice_status_ui(STATE_PAUSED, "Запуск голосового режима...")
+            QTimer.singleShot(800, lambda: self._sync_voice_listener_from_settings(force_start=True))
+            if self._is_tts_output_enabled():
+                QTimer.singleShot(1400, self._prewarm_xtts_async)
+        else:
+            self._apply_voice_status_ui("off", "Hands-Free отключён в настройках")
+
+    def _init_tray_icon(self):
+        try:
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                return
+            tray = QSystemTrayIcon(self.windowIcon(), self)
+            tray_menu = QMenu(self)
+            act_show = tray_menu.addAction("Открыть окно NoiraLimai")
+            act_show.triggered.connect(lambda: (self.showNormal(), self.raise_(), self.activateWindow()))
+            act_mic = tray_menu.addAction("Активировать микрофон (Push-to-Talk)")
+            act_mic.triggered.connect(self._on_voice_mic_clicked)
+            self.tray_tts_action = tray_menu.addAction(
+                "Озвучка ответов: Вкл" if self._is_tts_output_enabled() else "Озвучка ответов: Выкл"
+            )
+            self.tray_tts_action.triggered.connect(self._on_tts_toggle_clicked)
+            tray_menu.addSeparator()
+            act_quit = tray_menu.addAction("Закрыть ассистента")
+            act_quit.triggered.connect(self.close)
+            tray.setContextMenu(tray_menu)
+            tray.setToolTip("NoiraLimai — Голос: Выкл")
+            tray.show()
+            self.tray_icon = tray
+        except Exception as exc:
+            logger.debug(f"Системный трей недоступен: {exc}")
+
+    def _start_voice_listener(self, voice_cfg: dict):
+        self._stop_voice_listener()
+        self.voice_listener = VoiceListener(
+            wake_word_model=voice_cfg.get("wake_word_model", NOIRA_MODEL_ID),
+            wake_word_threshold=float(voice_cfg.get("wake_word_threshold", 0.5)),
+            vad_threshold=float(voice_cfg.get("vad_threshold", 0.5)),
+            silence_timeout_sec=float(voice_cfg.get("vad_silence_timeout", 1.2)),
+            input_device_index=voice_cfg.get("input_device_index", None),
+            parent=self,
+        )
+        self.voice_listener.state_changed.connect(self._on_voice_state_changed)
+        self.voice_listener.wake_word_detected.connect(self._on_wake_word_detected)
+        self.voice_listener.speech_captured.connect(self._on_voice_speech_captured)
+        self.voice_listener.wake_utterance_captured.connect(self._on_wake_utterance_captured)
+        self.voice_listener.error_occurred.connect(self._on_voice_error)
+        self.voice_listener.start()
+
+    def _stop_voice_listener(self):
+        self._manual_listen_pending = False
+        if getattr(self, "voice_listener", None):
+            try:
+                self.voice_listener.stop_listener(timeout_ms=2000)
+            except Exception:
+                pass
+            self.voice_listener = None
+        if getattr(self, "_voice_state", "off") != "off":
+            self._apply_voice_status_ui("off", "Голосовой режим остановлен")
+
+    def _sync_voice_listener_from_settings(self, force_start: bool = False):
+        if getattr(self, "_is_closing", False):
+            return
+        voice_cfg = self.settings_mgr.get_voice_settings(reload_from_disk=True)
+        enabled = bool(voice_cfg.get("voice_handsfree_enabled", False))
+        if not enabled and not force_start:
+            self._stop_voice_listener()
+            return
+
+        if self.voice_listener and self.voice_listener.isRunning():
+            need_restart = self.voice_listener.update_config(
+                wake_word_model=voice_cfg.get("wake_word_model"),
+                wake_word_threshold=voice_cfg.get("wake_word_threshold"),
+                vad_threshold=voice_cfg.get("vad_threshold"),
+                silence_timeout_sec=voice_cfg.get("vad_silence_timeout"),
+                input_device_index=voice_cfg.get("input_device_index"),
+            )
+            if not need_restart:
+                return
+        self._start_voice_listener(voice_cfg)
+
+    def _on_voice_settings_changed(self, voice_cfg: dict):
+        self._warned_missing_wakeword = False
+        self._sync_voice_listener_from_settings(force_start=False)
+        self._apply_tts_toggle_ui()
+        if not self._is_tts_output_enabled() and getattr(self, "tts_speaker", None) and self.tts_speaker.isRunning():
+            self.tts_speaker.stop_speaking()
+        if isinstance(voice_cfg, dict) and voice_cfg.get("voice_handsfree_enabled") and self._is_tts_output_enabled():
+            QTimer.singleShot(500, self._prewarm_xtts_async)
+
+    def _on_voice_mic_clicked(self):
+        cur_state = getattr(self, "_voice_state", "off")
+        if cur_state == STATE_SPEAKING and getattr(self, "tts_speaker", None):
+            self.tts_speaker.stop_speaking()
+            return
+        if cur_state == STATE_PROCESSING:
+            return
+        if cur_state == STATE_LISTENING and self.voice_listener and self.voice_listener.isRunning():
+            self._finish_voice_turn()
+            return
+
+        if self.voice_listener and self.voice_listener.isRunning():
+            self.voice_listener.trigger_manual_listening()
+            return
+
+        voice_cfg = self.settings_mgr.get_voice_settings(reload_from_disk=True)
+        self._manual_listen_pending = True
+        self._apply_voice_status_ui(STATE_PAUSED, "Инициализация микрофона...")
+        self._start_voice_listener(voice_cfg)
+
+    def _on_voice_state_changed(self, state: str):
+        self._apply_voice_status_ui(state)
+        if self._manual_listen_pending and state in (STATE_IDLE, STATE_PAUSED):
+            self._manual_listen_pending = False
+            if self.voice_listener and self.voice_listener.isRunning():
+                self.voice_listener.trigger_manual_listening()
+        elif state == STATE_ERROR:
+            self._manual_listen_pending = False
+
+    def _apply_voice_status_ui(self, state: str, detail: str = ""):
+        norm = state if state in _VOICE_PILL_STATES else "off"
+        self._voice_state = norm
+        if detail:
+            self._voice_state_detail = detail
+
+        label, dot_color, text_color, bg_color, border_color = _VOICE_PILL_STATES[norm]
+        if hasattr(self, "voice_header_pill"):
+            self.voice_header_pill.setText(label)
+            self.voice_header_pill.setIcon(create_svg_icon(SVG_MIC, dot_color, "#FFFFFF", 14))
+            self.voice_header_pill.setStyleSheet(f"""
+                #VoiceHeaderPill {{
+                    background-color: {bg_color};
+                    border: 1px solid {border_color};
+                    border-radius: 14px;
+                    padding: 0 12px;
+                    color: {text_color};
+                    font-size: 11px;
+                    font-weight: 600;
+                }}
+                #VoiceHeaderPill:hover {{
+                    border: 1.5px solid {dot_color};
+                    color: #FFFFFF;
+                }}
+            """)
+            if detail:
+                self.voice_header_pill.setToolTip(detail)
+            else:
+                self.voice_header_pill.setToolTip(f"{label} — нажмите для голосового ввода / остановки")
+
+        if hasattr(self, "voice_btn"):
+            self.voice_btn.setIcon(create_svg_icon(SVG_MIC, dot_color, "#FFFFFF", 18))
+            self.voice_btn.setStyleSheet(f"""
+                #VoiceMicButton {{
+                    background-color: {bg_color};
+                    border: 1px solid {border_color};
+                    border-radius: 12px;
+                }}
+                #VoiceMicButton:hover {{
+                    border: 1.5px solid {dot_color};
+                    background-color: rgba(139, 92, 246, 0.22);
+                }}
+            """)
+
+        if getattr(self, "tray_icon", None):
+            self.tray_icon.setToolTip(f"NoiraLimai — {label}")
+
+    def _on_wake_word_detected(self, label: str):
+        emit_event("noira", "SUCCESS", "VoiceMode", f"Активация: {label}")
+        if self._voice_state != STATE_LISTENING:
+            self._apply_voice_status_ui(STATE_LISTENING, f"Ключевое слово: {label}")
+
+    def _cleanup_stt_worker(self, worker):
+        if getattr(self, "stt_worker", None) is worker:
+            self.stt_worker = None
+        if worker in getattr(self, "_retired_stt_workers", []):
+            self._retired_stt_workers.remove(worker)
+        try:
+            worker.deleteLater()
+        except Exception:
+            pass
+
+    def _retire_active_stt_worker(self):
+        old_worker = getattr(self, "stt_worker", None)
+        if old_worker is not None:
+            self.stt_worker = None
+            if old_worker.isRunning() and old_worker not in self._retired_stt_workers:
+                self._retired_stt_workers.append(old_worker)
+
+    def _on_voice_speech_captured(self, wav_bytes: bytes):
+        if getattr(self, "stt_worker", None) and self.stt_worker.isRunning():
+            return
+        self._pending_wake_wav = None
+        worker = SpeechToTextWorker(wav_bytes, language="ru-RU", parent=self)
+        worker.transcript_ready.connect(self._on_stt_transcript_ready)
+        worker.stt_failed.connect(self._on_stt_failed)
+        worker.finished.connect(lambda w=worker: self._cleanup_stt_worker(w))
+        self.stt_worker = worker
+        worker.start()
+
+    def _on_wake_utterance_captured(self, wav_bytes: bytes):
+        if getattr(self, "stt_worker", None) and self.stt_worker.isRunning():
+            # Не теряем следующую фразу пользователя, пока STT ещё проверяет предыдущее «Ноира»
+            self._pending_wake_wav = wav_bytes
+            return
+        worker = SpeechToTextWorker(
+            wav_bytes,
+            language="ru-RU",
+            quiet_on_miss=True,
+            parent=self,
+        )
+        worker.transcript_alternatives.connect(self._on_wake_stt_alternatives)
+        worker.stt_failed.connect(self._on_wake_stt_failed)
+        worker.finished.connect(lambda w=worker: self._cleanup_stt_worker(w))
+        self.stt_worker = worker
+        worker.start()
+
+    def _on_wake_stt_transcript(self, text: str):
+        self._on_wake_stt_alternatives([text] if (text or "").strip() else [])
+
+    def _on_wake_stt_alternatives(self, candidates: list):
+        self._retire_active_stt_worker()
+        pending_wav = getattr(self, "_pending_wake_wav", None)
+        self._pending_wake_wav = None
+
+        clean = [str(c).strip() for c in (candidates or []) if str(c or "").strip()]
+        if not clean:
+            if pending_wav:
+                self._on_wake_utterance_captured(pending_wav)
+                return
+            self._finish_voice_turn()
+            return
+
+        matched, raw, cmd = parse_wake_command_from_alternatives(clean)
+        if not matched:
+            emit_event("noira", "INFO", "VoiceMode", "Фоновая речь без обращения «Ноира» пропущена", clean[0][:80])
+            if pending_wav:
+                self._on_wake_utterance_captured(pending_wav)
+                return
+            self._finish_voice_turn()
+            return
+        if not cmd:
+            emit_event("noira", "SUCCESS", "VoiceMode", "Активация по имени «Ноира» — жду команду")
+            if pending_wav:
+                play_activation_chime()
+                emit_event("noira", "INFO", "VoiceMode", "Обрабатываю команду, сказанную сразу после «Ноира»")
+                self._on_voice_speech_captured(pending_wav)
+                return
+            if self.voice_listener and self.voice_listener.isRunning():
+                if hasattr(self.voice_listener, "activate_listening_preserve_speech"):
+                    self.voice_listener.activate_listening_preserve_speech(play_chime=True)
+                else:
+                    self.voice_listener.trigger_manual_listening()
+            else:
+                self._finish_voice_turn()
+            return
+
+        play_activation_chime()
+        emit_event("noira", "SUCCESS", "VoiceMode", f"Команда «Ноира»: {cmd}")
+        self._submit_chat_prompt(raw, from_voice=True)
+
+    def _on_wake_stt_failed(self, _err_msg: str):
+        self._retire_active_stt_worker()
+        pending_wav = getattr(self, "_pending_wake_wav", None)
+        self._pending_wake_wav = None
+        if pending_wav:
+            self._on_wake_utterance_captured(pending_wav)
+            return
+        # Фоновый фрагмент оказался неразборчивым шумом — тихо остаёмся в IDLE
+        self._finish_voice_turn()
+
+    def _on_stt_transcript_ready(self, text: str):
+        clean_text = (text or "").strip()
+        if not clean_text:
+            self._finish_voice_turn()
+            return
+        self._submit_chat_prompt(clean_text, from_voice=True)
+
+    def _on_stt_failed(self, err_msg: str):
+        self.show_toast("Голосовой ввод", err_msg, SVG_INFO)
+        self._finish_voice_turn()
+
+    def _start_tts_reply(self, reply_text: str):
+        if not self._is_tts_output_enabled():
+            self._finish_voice_turn()
+            return
+        if getattr(self, "tts_speaker", None) and self.tts_speaker.isRunning():
+            self.tts_speaker.stop_speaking()
+            self.tts_speaker.wait(1000)
+
+        if self.voice_listener and self.voice_listener.isRunning():
+            self.voice_listener.set_speaking()
+        else:
+            self._apply_voice_status_ui(STATE_SPEAKING)
+
+        tts_cfg = self.settings_mgr.get_tts_settings()
+        self.tts_speaker = LocalTTSSpeaker(reply_text, tts_settings=tts_cfg, parent=self)
+        self.tts_speaker.finished_speaking.connect(self._on_tts_finished)
+        self.tts_speaker.start()
+
+    def _on_tts_finished(self):
+        self._finish_voice_turn()
+
+    def _finish_voice_turn(self):
+        voice_cfg = self.settings_mgr.get_voice_settings()
+        if voice_cfg.get("voice_handsfree_enabled", False):
+            if self.voice_listener and self.voice_listener.isRunning():
+                # Если VoiceListener уже находится в IDLE (непрерывный noira_ru), не сбрасываем его буферы
+                if getattr(self.voice_listener, "state", None) != STATE_IDLE:
+                    self.voice_listener.resume_listening()
+            else:
+                self._apply_voice_status_ui(STATE_PAUSED)
+        else:
+            self._stop_voice_listener()
+
+    def _on_voice_error(self, err_msg: str):
+        emit_event("noira", "WARNING", "VoiceMode", err_msg)
+        lower = (err_msg or "").lower()
+        is_missing_oww = "openwakeword" in lower
+        if is_missing_oww:
+            if not self._warned_missing_wakeword:
+                self._warned_missing_wakeword = True
+                if self.settings_mgr.get_voice_settings().get("voice_handsfree_enabled", False):
+                    self.show_toast("Голосовой режим", err_msg, SVG_INFO)
+            self._apply_voice_status_ui(STATE_PAUSED, err_msg)
+            return
+
+        self._apply_voice_status_ui(STATE_ERROR, err_msg)
+        self.show_toast("Ошибка голосового режима", err_msg, SVG_INFO)
+
+    # -------------------------------------------------------------------------
+    # Gemini API Status Pill Management
+    # -------------------------------------------------------------------------
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "status_pill", None) and event.type() == QtCore.QEvent.MouseButtonRelease:
+            if event.button() == Qt.LeftButton:
+                self._on_status_pill_clicked()
+                return True
+        return super().eventFilter(obj, event)
+
+    def _on_status_pill_clicked(self):
+        if getattr(self, "_gemini_pill_state", "") == "no_key":
+            self._on_integrations_clicked()
+            return
+        self._check_gemini_health_async(force=True)
+
+    def _refresh_gemini_pill_initial(self):
+        key = load_env_gemini_key()
+        if not key:
+            self._apply_gemini_status_pill("no_key", "Gemini API Key не задан или отключён в «Интеграциях».")
+        else:
+            self._apply_gemini_status_pill("checking", "Проверка подключения к Google Gemini API...")
+
+    def _on_integrations_gemini_status(self, state: str, detail: str):
+        self._last_gemini_probe_ts = time.time()
+        self._last_gemini_probe_key = load_env_gemini_key()
+        self._apply_gemini_status_pill(state, detail)
+
+    def _apply_gemini_status_pill(self, state: str, detail: str = ""):
+        norm_state = state if state in _GEMINI_PILL_STATES else "error"
+        label_text, dot_color, text_color, bg_color, border_color = _GEMINI_PILL_STATES[norm_state]
+        self._gemini_pill_state = norm_state
+
+        if hasattr(self, "status_pill"):
+            self.status_pill.setStyleSheet(f"""
+                #StatusBadge {{
+                    background-color: {bg_color};
+                    border: 1px solid {border_color};
+                    border-radius: 14px;
+                }}
+                #StatusBadge:hover {{
+                    border: 1.5px solid {dot_color};
+                }}
+            """)
+            hint = detail or label_text
+            action_hint = "Нажмите для настройки в «Интеграциях»" if norm_state == "no_key" else "Нажмите для повторной проверки ключа"
+            self.status_pill.setToolTip(f"{hint}\n({action_hint})")
+
+        if hasattr(self, "status_dot"):
+            self.status_dot.set_color(dot_color)
+
+        if hasattr(self, "status_badge_lbl"):
+            self.status_badge_lbl.setText(label_text)
+            self.status_badge_lbl.setStyleSheet(
+                f"color: {text_color}; font-size: 11px; font-weight: 600; background: transparent; border: none;"
+            )
+
+    def _check_gemini_health_async(self, force: bool = True):
+        key = load_env_gemini_key()
+        if not key:
+            self._last_gemini_probe_key = ""
+            self._apply_gemini_status_pill("no_key", "Gemini API Key не задан или отключён в «Интеграциях».")
+            return
+
+        now = time.time()
+        if (
+            not force
+            and key == getattr(self, "_last_gemini_probe_key", "")
+            and (now - getattr(self, "_last_gemini_probe_ts", 0.0)) < 5.0
+        ):
+            return
+
+        if getattr(self, "_gemini_probe_worker", None) and self._gemini_probe_worker.isRunning():
+            return
+
+        self._last_gemini_probe_key = key
+        self._apply_gemini_status_pill("checking", "Проверка подключения к Google Gemini API...")
+        self._gemini_probe_worker = GeminiHealthProbeWorker(api_key=key, parent=self)
+        self._gemini_probe_worker.status_ready.connect(self._on_gemini_probe_finished)
+        self._gemini_probe_worker.start()
+
+    def _on_gemini_probe_finished(self, state: str, detail: str):
+        self._last_gemini_probe_ts = time.time()
+        self._apply_gemini_status_pill(state, detail)
+
+    def _scroll_to_bottom(self, force: bool = False):
+        if hasattr(self, 'chat_scroll') and hasattr(self.chat_scroll, 'scroll_to_bottom'):
+            self.chat_scroll.scroll_to_bottom(force=force)
+        else:
+            QTimer.singleShot(30, lambda: self.chat_scroll.verticalScrollBar().setValue(
+                self.chat_scroll.verticalScrollBar().maximum()
+            ))
+
+
+# -----------------------------------------------------------------------------
+# Entry Point
+# -----------------------------------------------------------------------------
+def main():
+    log_file = BASE_DIR / "assistant_startup.log"
+    with open(log_file, "a", encoding="utf-8") as lf:
+        lf.write(f"\n--- Startup at {datetime.datetime.now()} | PID: {os.getpid()} | PPID: {os.getppid()} | Args: {sys.argv} ---\n")
+        try:
+            import psutil
+            pproc = psutil.Process(os.getppid())
+            lf.write(f"Parent process: PID={pproc.pid}, Name={pproc.name()}, Cmdline={pproc.cmdline()}\n")
+        except Exception as e:
+            lf.write(f"Parent process error: {e}\n")
+
+    try:
+        # 0. Single Instance Guard (WinAPI Named Mutex)
+        import ctypes
+
+        # Если запуск был вспомогательным или фоновым, не трогаем главное окно
+        if any(arg in str(sys.argv).lower() for arg in ["--hidden", "telegram_userbot", "userbot"]):
+            sys.exit(0)
+
+        ERROR_ALREADY_EXISTS = 183
+        mutex_name = "Global\\AI_PC_Assistant_App_Instance_Mutex"
+        _app_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, mutex_name)
+        if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v2.0")
+            if not hwnd:
+                hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощник для ПК v2.0")
+            if not hwnd:
+                hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v1.6")
+            if not hwnd:
+                hwnd = ctypes.windll.user32.FindWindowW(None, "AI PC Assistant - Помощник для ПК")
+            if hwnd:
+                with open(log_file, "a", encoding="utf-8") as lf:
+                    lf.write(f"Existing window found: {hwnd}, bringing to front and exiting.\n")
+                try:
+                    # Внимание: вызываем SW_RESTORE (9) ТОЛЬКО если окно свернуто (IsIconic).
+                    # Если окно распахнуто на весь экран (Maximized/FullScreen), SW_RESTORE
+                    # принудительно сбрасывает его до маленького размера 1140x750!
+                    if ctypes.windll.user32.IsIconic(hwnd):
+                        ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    else:
+                        ctypes.windll.user32.ShowWindow(hwnd, 5)  # SW_SHOW (сохраняет Maximized/FullScreen)
+                    ctypes.windll.user32.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
+                sys.exit(0)
+            else:
+                with open(log_file, "a", encoding="utf-8") as lf:
+                    lf.write("Mutex already exists but no window found; proceeding.\n")
+
+        app = QApplication(sys.argv)
+        global_event_hub.install_qt_message_handler()
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write("QApplication created.\n")
+
+        ico_file = BASE_DIR / "nl_assistant.ico"
+        if not ico_file.exists():
+            ico_file = BASE_DIR / "im_assistant.ico"
+        if not ico_file.exists():
+            ico_file = BASE_DIR / "assistant.ico"
+        if ico_file.exists():
+            app.setWindowIcon(QtGui.QIcon(str(ico_file)))
+
+        app_font = QtGui.QFont("Segoe UI Variable", 10)
+        app_font.setStyleHint(QtGui.QFont.StyleHint.SansSerif)
+        app.setFont(app_font)
+
+        app.setStyleSheet(GLOBAL_STYLE)
+
+        palette = QtGui.QPalette()
+        palette.setColor(QtGui.QPalette.Window, QtGui.QColor("#090A0F"))
+        palette.setColor(QtGui.QPalette.WindowText, QtGui.QColor("#F1F5F9"))
+        palette.setColor(QtGui.QPalette.Base, QtGui.QColor("#090A0F"))
+        palette.setColor(QtGui.QPalette.AlternateBase, QtGui.QColor("#0D0F16"))
+        palette.setColor(QtGui.QPalette.ToolTipBase, QtGui.QColor("#12141E"))
+        palette.setColor(QtGui.QPalette.ToolTipText, QtGui.QColor("#F8FAFC"))
+        palette.setColor(QtGui.QPalette.Text, QtGui.QColor("#F1F5F9"))
+        palette.setColor(QtGui.QPalette.Button, QtGui.QColor("#191C29"))
+        palette.setColor(QtGui.QPalette.ButtonText, QtGui.QColor("#E5E7EB"))
+        palette.setColor(QtGui.QPalette.Highlight, QtGui.QColor("#7C3AED"))
+        palette.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor("#FFFFFF"))
+        app.setPalette(palette)
+
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write("Instantiating MainWindow...\n")
+        window = MainWindow()
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write("MainWindow instantiated.\n")
+
+        if "--hidden" in sys.argv or "--minimized" in sys.argv:
+            window.showMinimized()
+        elif "--normal" in sys.argv:
+            window.show()
+        elif "--fullscreen" in sys.argv:
+            window.showFullScreen()
+        else:
+            window.showMaximized()
+
+        try:
+            hwnd = int(window.winId())
+            if ico_file.exists():
+                # LoadImageW with LR_LOADFROMFILE = 0x0010
+                hicon_big = ctypes.windll.user32.LoadImageW(None, str(ico_file), 1, 32, 32, 0x00000010)
+                hicon_small = ctypes.windll.user32.LoadImageW(None, str(ico_file), 1, 16, 16, 0x00000010)
+                if hicon_big:
+                    ctypes.windll.user32.SendMessageW(hwnd, 0x0080, 1, hicon_big) # WM_SETICON, ICON_BIG
+                if hicon_small:
+                    ctypes.windll.user32.SendMessageW(hwnd, 0x0080, 0, hicon_small) # WM_SETICON, ICON_SMALL
+        except Exception:
+            pass
+
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write(f"MainWindow shown. winId: {int(window.winId())}, isVisible: {window.isVisible()}\n")
+
+        if "--hidden" not in sys.argv and "--minimized" not in sys.argv:
+            with open(log_file, "a", encoding="utf-8") as lf:
+                lf.write("Calling window.raise_() and activateWindow()...\n")
+            window.raise_()
+            window.activateWindow()
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write("Entering app.exec()...\n")
+        exit_code = app.exec()
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write(f"app.exec() ended with code {exit_code}.\n")
+        sys.exit(exit_code)
+
+    except Exception as e:
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write(f"CRITICAL ERROR in main(): {e}\n")
+            import traceback
+            traceback.print_exc(file=lf)
+        raise
+
+
+if __name__ == "__main__":
+    main()

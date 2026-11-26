@@ -1,0 +1,98 @@
+# =============================================================================
+# NoiraLimai .gitignore
+# Защита приватных данных, токенов, паролей, сессий, логов и бинарных сборок
+# =============================================================================
+
+# 1. Приватные переменные окружения и ключи
+.env
+*.env
+!.env.example
+
+# 2. Пользовательские конфигурации и пароли интеграций
+# У каждого пользователя на ПК создается своя локальная база
+integrations_config.json
+Assistant/integrations_config.json
+discordbot/discord_config.json
+discordbot/authorized_users.json
+discordbot/voice_config.json
+discordbot/playlists.json
+tgbotforpc/bot_config.json
+tgbotforpc/authorized_users.json
+Assistant/assistant_settings.json
+Assistant/config.json
+Assistant/todo_tasks.json
+Assistant/scenarios.json
+Assistant/gmail_seen_ids.json
+Assistant/app_index.json
+
+# 3. Сессии авторизации Telegram (строго конфиденциально!)
+*.session
+*.session-journal
+Assistant/*.session
+tgbotforpc/*.session
+
+# 4. Мосты синхронизации, очереди и временные состояния
+antigravity_bridge.json
+tgbotforpc/dialog_bridge.json
+tgbotforpc/control_bridge.json
+tgbotforpc/tg_incoming.json
+tgbotforpc/tg_responses.json
+tgbotforpc/telegram_activity.json
+discordbot/bot_control_bridge.json
+discordbot/discord_incoming.json
+discordbot/discord_outgoing.json
+discordbot/discord_activity.json
+
+# 5. Журналы и ротируемые логи
+*.log
+*.log.*
+Assistant/*.log
+Assistant/*.log.*
+tgbotforpc/*.log
+tgbotforpc/*.log.*
+discordbot/*.log
+discordbot/*.log.*
+Supervisor/@AutomationLog.txt
+startup_debug.txt
+Assistant/startup_debug.txt
+
+# 6. Кэш Python, тесты и виртуальные окружения
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+env/
+venv/
+.venv/
+
+# 6.5 Веса моделей ИИ/TTS и кэш синтезированного аудио (XTTS-v2, Silero, Vosk)
+tts_cache/
+Assistant/tts_cache/
+discordbot/tts_cache/
+models/
+Assistant/models/
+local_tts/
+xtts_v2/
+*.pth
+*.index
+*.safetensors
+discordbot/voice_models/
+tts_models_sandbox/
+
+# 7. Бинарные сборки и временные файлы PyInstaller / компилятора
+*.exe
+!Assistant/NoiraLimai.exe
+*.bak
+dist/
+build/
+tgbotforpc/build/
+tgbotforpc/dist/
+*.spec.bak
+
+# 8. Редактор кода и системные файлы Windows
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
