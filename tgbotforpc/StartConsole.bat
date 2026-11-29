@@ -8,13 +8,16 @@ echo    PC Assistant — Консоль управления Telegram-ботом
 echo ========================================================
 echo.
 
+set "PY_BIN=python"
+if exist "%~dp0..\.venv\Scripts\python.exe" set "PY_BIN=%~dp0..\.venv\Scripts\python.exe"
+
 :: Проверяем, запущен ли уже фоновый бот
 tasklist /fi "imagename eq PCAssistant.exe" 2>nul | find /i "PCAssistant.exe" >nul
 if %ERRORLEVEL% equ 0 (
     echo [ℹ️] Telegram-бот уже активен и работает в фоне.
     echo Открываю интерактивную консоль ввода мастер-пароля...
     echo.
-    python console_password_prompt.py
+    "%PY_BIN%" console_password_prompt.py
     goto end
 )
 
@@ -22,7 +25,7 @@ if %ERRORLEVEL% equ 0 (
 if exist "PCAssistant.exe" (
     "PCAssistant.exe"
 ) else (
-    python telegram_userbot.py
+    "%PY_BIN%" telegram_userbot.py
 )
 
 :end

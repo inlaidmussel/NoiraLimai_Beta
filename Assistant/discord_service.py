@@ -26,6 +26,7 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
+from shared.process_utils import find_python_runner as _shared_find_python_runner
 from shared.system_event_hub import emit_event, emit_probe
 
 # Пути (динамические относительно корня проекта для переносимости на GitHub)
@@ -45,24 +46,8 @@ STARTUP_APP_NAME = "NoiraLimai_DiscordBot"
 
 
 def find_python_runner() -> str:
-    """Возвращает абсолютный путь к pythonw.exe или python.exe, исключая NoiraLimai.exe."""
-    candidates = [
-        Path(sys.base_prefix) / "pythonw.exe",
-        Path(sys.prefix) / "pythonw.exe",
-        Path(r"C:\Python315\pythonw.exe"),
-        Path(r"C:\Program Files\Python315\pythonw.exe"),
-        Path(sys.base_prefix) / "python.exe",
-        Path(sys.prefix) / "python.exe",
-        Path(r"C:\Python315\python.exe"),
-    ]
-    for c in candidates:
-        if c.exists() and "noiralimai" not in c.name.lower():
-            return str(c)
-    import shutil
-    w = shutil.which("pythonw") or shutil.which("python")
-    if w and "noiralimai" not in Path(w).name.lower():
-        return w
-    return "pythonw.exe"
+    """Возвращает абсолютный путь к pythonw.exe или python.exe (с приоритетом .venv)."""
+    return _shared_find_python_runner(prefer_gui=True, project_root=BASE_DIR)
 
 
 class DiscordBotService:
@@ -93,7 +78,7 @@ class DiscordBotService:
         for p in psutil.process_iter(["pid", "name"]):
             try:
                 name = (p.info["name"] or "").lower()
-                if "python" in name:
+                if "python" in name or "noiralimai" in name:
                     cmd = p.cmdline() or []
                     if any("discord_bot.py" in arg.lower() for arg in cmd) and not DiscordBotService._is_own_bot_cmdline(cmd):
                         foreign.append(p)
@@ -110,7 +95,7 @@ class DiscordBotService:
         for p in psutil.process_iter(["pid", "name"]):
             try:
                 name = (p.info["name"] or "").lower()
-                if "python" in name:
+                if "python" in name or "noiralimai" in name:
                     cmd = p.cmdline() or []
                     if self._is_own_bot_cmdline(cmd):
                         found.append(p)
@@ -302,6 +287,14 @@ class DiscordBotService:
     def play_playlist(self, name: str) -> Tuple[bool, str]:
         return self.send_outgoing_command_and_wait("playlist", {"name": name}, timeout=5.0, auto_start=True)
 
+    def add_track_to_playlist(self, playlist_name: str = "Избранное") -> Tuple[bool, str]:
+        return self.send_outgoing_command_and_wait(
+            "add_to_playlist",
+            {"playlist_name": (playlist_name or "Избранное").strip() or "Избранное"},
+            timeout=3.5,
+            auto_start=False,
+        )
+
     def pause_music(self) -> Tuple[bool, str]:
         return self.send_outgoing_command_and_wait("pause", timeout=2.5, auto_start=False)
 
@@ -441,9 +434,20 @@ class DiscordBotService:
 
         emit_event("discord", "INFO", "DiscordService", "Запуск процесса Discord-бота (--hidden)")
         runner = find_python_runner()
+        noira_exe = BASE_DIR / "Assistant" / "NoiraLimai.exe"
+        is_admin = False
+        try:
+            import ctypes
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            is_admin = False
+        use_branded_exe = is_admin and noira_exe.exists()
         try:
             # Используем WMI для запуска независимого системного процесса, не привязанного к Job Object
-            cmdline = f'"{runner}" "{DISCORD_BOT_SCRIPT}" --hidden'
+            if use_branded_exe:
+                cmdline = f'"{noira_exe}" --noira-worker "{DISCORD_BOT_SCRIPT}" --hidden'
+            else:
+                cmdline = f'"{runner}" "{DISCORD_BOT_SCRIPT}" --hidden'
             ps_script = f"Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{CommandLine = '{cmdline}'; CurrentDirectory = '{DISCORD_BOT_DIR}'}}"
             res = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_script],
@@ -460,7 +464,10 @@ class DiscordBotService:
 
             # Fallback Start-Process
             emit_event("discord", "WARNING", "DiscordService", "WMI-запуск не подтвердился, пробуем Start-Process", (res.stderr or "").strip())
-            ps_fallback = f"Start-Process '{runner}' -ArgumentList '{DISCORD_BOT_SCRIPT}', '--hidden' -WorkingDirectory '{DISCORD_BOT_DIR}'"
+            if use_branded_exe:
+                ps_fallback = f"Start-Process '{noira_exe}' -ArgumentList '--noira-worker', '{DISCORD_BOT_SCRIPT}', '--hidden' -WorkingDirectory '{DISCORD_BOT_DIR}'"
+            else:
+                ps_fallback = f"Start-Process '{runner}' -ArgumentList '{DISCORD_BOT_SCRIPT}', '--hidden' -WorkingDirectory '{DISCORD_BOT_DIR}'"
             subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_fallback],
                 creationflags=subprocess.CREATE_NO_WINDOW,

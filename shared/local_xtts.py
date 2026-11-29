@@ -74,11 +74,63 @@ def read_project_env() -> Dict[str, str]:
 
 
 def _discover_sandbox_root() -> Optional[Path]:
-    """Ищет соседнюю директорию tts_models_sandbox относительно корня проекта (без хардкода диска)."""
+    """Ищет директорию TTS-песочницы или встроенные каталоги голосов/окружений относительно корня проекта."""
     for candidate in (PROJECT_ROOT.parent / "tts_models_sandbox", PROJECT_ROOT / "tts_models_sandbox"):
         if candidate.exists():
             return candidate
     return None
+
+
+def _discover_voice_model_dir(sandbox: Optional[Path]) -> str:
+    """Ищет модель XTTS-v2 (голоса Ноиры) во встроенных папках проекта и в tts_models_sandbox."""
+    candidates = [
+        PROJECT_ROOT / "voices" / "xtts_v2",
+        PROJECT_ROOT / "models" / "xtts_v2",
+        PROJECT_ROOT / "Assistant" / "models" / "xtts_v2",
+        PROJECT_ROOT / "installer" / "payload" / "voices" / "xtts_v2",
+    ]
+    if sandbox is not None:
+        candidates.append(sandbox / "local_tts" / "xtts_v2")
+    for cand in candidates:
+        if (cand / "config.json").exists():
+            return str(cand)
+    return ""
+
+
+def _discover_xtts_python(sandbox: Optional[Path]) -> str:
+    """Ищет Python-рантайм для запуска XTTS-воркера (отдельное окружение или .venv проекта)."""
+    candidates = [
+        PROJECT_ROOT / ".venv_tts" / "Scripts" / "python.exe",
+        PROJECT_ROOT / "tts_venv" / "Scripts" / "python.exe",
+    ]
+    if sandbox is not None:
+        candidates.append(sandbox / ".venv" / "Scripts" / "python.exe")
+    candidates.append(PROJECT_ROOT / ".venv" / "Scripts" / "python.exe")
+    for cand in candidates:
+        if cand.exists():
+            return str(cand)
+    return ""
+
+
+def discover_voice_assets() -> Dict[str, Any]:
+    """Возвращает статус локальных голосовых моделей (XTTS-v2 и Silero v4)."""
+    sandbox = _discover_sandbox_root()
+    xtts_dir = _discover_voice_model_dir(sandbox)
+    silero_candidates = [
+        PROJECT_ROOT / "voices" / "silero_v4" / "v4_ru.pt",
+        PROJECT_ROOT / "models" / "silero_v4" / "v4_ru.pt",
+        PROJECT_ROOT / "installer" / "payload" / "voices" / "silero_v4" / "v4_ru.pt",
+    ]
+    if sandbox is not None:
+        silero_candidates.append(sandbox / "local_tts" / "silero_v4" / "v4_ru.pt")
+    silero_path = next((str(p) for p in silero_candidates if p.exists()), "")
+    return {
+        "xtts_v2_dir": xtts_dir,
+        "xtts_v2_ready": bool(xtts_dir and (Path(xtts_dir) / "model.pth").exists()),
+        "silero_v4_path": silero_path,
+        "silero_v4_ready": bool(silero_path),
+        "tts_python": _discover_xtts_python(sandbox),
+    }
 
 
 def resolve_xtts_config(settings_override: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -98,16 +150,12 @@ def resolve_xtts_config(settings_override: Optional[Dict[str, Any]] = None) -> D
     sandbox = _discover_sandbox_root()
 
     model_dir = str(cfg.get("tts_xtts_model_dir") or env_map.get("NOIRA_XTTS_MODEL_DIR") or "").strip()
-    if not model_dir and sandbox is not None:
-        cand_model = sandbox / "local_tts" / "xtts_v2"
-        if (cand_model / "config.json").exists():
-            model_dir = str(cand_model)
+    if not model_dir:
+        model_dir = _discover_voice_model_dir(sandbox)
 
     python_exe = str(cfg.get("tts_xtts_python") or env_map.get("NOIRA_XTTS_PYTHON") or "").strip()
-    if not python_exe and sandbox is not None:
-        cand_py = sandbox / ".venv" / "Scripts" / "python.exe"
-        if cand_py.exists():
-            python_exe = str(cand_py)
+    if not python_exe:
+        python_exe = _discover_xtts_python(sandbox)
 
     speaker = str(
         cfg.get("tts_speaker") or env_map.get("NOIRA_XTTS_SPEAKER") or DEFAULT_XTTS_SPEAKER
@@ -126,6 +174,9 @@ def resolve_xtts_config(settings_override: Optional[Dict[str, Any]] = None) -> D
     raw_dev = str(cfg.get("tts_device") or env_map.get("NOIRA_XTTS_DEVICE") or DEFAULT_XTTS_DEVICE).strip().lower()
     device = raw_dev if raw_dev in {"auto", "cuda", "cpu"} else DEFAULT_XTTS_DEVICE
 
+    custom_wav_raw = str(cfg.get("tts_custom_wav_path") or env_map.get("NOIRA_XTTS_CUSTOM_WAV") or "").strip()
+    custom_wav_path = os.path.expandvars(custom_wav_raw) if custom_wav_raw else ""
+
     worker_url = str(env_map.get("NOIRA_XTTS_URL") or DEFAULT_XTTS_URL).strip().rstrip("/")
     cache_dir_raw = str(env_map.get("NOIRA_XTTS_CACHE_DIR") or "").strip()
     cache_dir = Path(os.path.expandvars(cache_dir_raw)) if cache_dir_raw else (PROJECT_ROOT / "Assistant" / "tts_cache")
@@ -136,11 +187,26 @@ def resolve_xtts_config(settings_override: Optional[Dict[str, Any]] = None) -> D
         "model_dir": os.path.expandvars(model_dir) if model_dir else "",
         "python_exe": os.path.expandvars(python_exe) if python_exe else "",
         "speaker": speaker,
+        "custom_wav_path": custom_wav_path,
         "language": language,
         "speed": speed,
         "device": device,
         "worker_url": worker_url,
         "cache_dir": cache_dir,
+    }
+
+
+def list_available_voices() -> Dict[str, Any]:
+    """Возвращает встроенные голоса XTTS-v2 и пользовательские .wav образцы из voices/custom."""
+    custom_dir = PROJECT_ROOT / "voices" / "custom"
+    custom_wavs: List[Dict[str, str]] = []
+    if custom_dir.exists():
+        for wav in sorted(custom_dir.glob("*.wav")):
+            custom_wavs.append({"name": wav.stem, "path": str(wav)})
+    return {
+        "builtin": list(SOFT_XTTS_VOICES),
+        "custom_wavs": custom_wavs,
+        "custom_dir": str(custom_dir),
     }
 
 
@@ -261,7 +327,7 @@ class LocalXttsClient:
     def ensure_worker_running(
         self,
         config: Optional[Dict[str, Any]] = None,
-        startup_timeout: float = 65.0,
+        startup_timeout: float = 110.0,
     ) -> Tuple[bool, Dict[str, Any] | str]:
         cfg = config or resolve_xtts_config()
         worker_url = cfg["worker_url"]
@@ -281,56 +347,70 @@ class LocalXttsClient:
             if existing is not None:
                 return True, existing
 
-            # Останавливаем старый воркер, если сменилась модель или процесс упал
-            if self._proc is not None:
-                self._terminate_owned_locked()
+            # Если этот же воркер уже загружается (не упал и модель та же) — не убиваем его, а ждём прогрева!
+            same_active_model = False
+            try:
+                if self._active_model_dir and cfg.get("model_dir"):
+                    same_active_model = Path(self._active_model_dir).resolve() == Path(cfg["model_dir"]).resolve()
+            except Exception:
+                same_active_model = (self._active_model_dir == str(cfg.get("model_dir") or ""))
 
-            parsed = urllib.parse.urlparse(worker_url)
-            host = parsed.hostname or "127.0.0.1"
-            port = int(parsed.port or 5055)
-
-            cmd = [
-                str(cfg["python_exe"]),
-                "-u",
-                str(WORKER_SCRIPT_PATH),
-                "--host",
-                host,
-                "--port",
-                str(port),
-                "--model-dir",
-                str(cfg["model_dir"]),
-                "--device",
-                str(cfg["device"]),
-                "--default-speaker",
-                str(cfg["speaker"]),
-                "--default-language",
-                str(cfg["language"]),
-            ]
-            run_kw: Dict[str, Any] = {}
-            if os.name == "nt":
-                run_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+            reuse_existing = (
+                self._proc is not None
+                and self._proc.poll() is None
+                and same_active_model
+            )
 
             log_path = PROJECT_ROOT / "Assistant" / "xtts_worker.log"
-            try:
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-                self._log_file_handle = open(log_path, "a", encoding="utf-8")
-            except Exception:
-                self._log_file_handle = None
+            if not reuse_existing:
+                if self._proc is not None:
+                    self._terminate_owned_locked()
 
-            out_target = self._log_file_handle if self._log_file_handle is not None else subprocess.DEVNULL
-            self._proc = subprocess.Popen(
-                cmd,
-                cwd=str(PROJECT_ROOT),
-                stdout=out_target,
-                stderr=out_target,
-                shell=False,
-                **run_kw,
-            )
-            self._active_model_dir = str(cfg["model_dir"])
+                parsed = urllib.parse.urlparse(worker_url)
+                host = parsed.hostname or "127.0.0.1"
+                port = int(parsed.port or 5055)
 
-            deadline = time.monotonic() + startup_timeout
+                cmd = [
+                    str(cfg["python_exe"]),
+                    "-u",
+                    str(WORKER_SCRIPT_PATH),
+                    "--host",
+                    host,
+                    "--port",
+                    str(port),
+                    "--model-dir",
+                    str(cfg["model_dir"]),
+                    "--device",
+                    str(cfg["device"]),
+                    "--default-speaker",
+                    str(cfg["speaker"]),
+                    "--default-language",
+                    str(cfg["language"]),
+                ]
+                run_kw: Dict[str, Any] = {}
+                if os.name == "nt":
+                    run_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+                try:
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    self._log_file_handle = open(log_path, "a", encoding="utf-8")
+                except Exception:
+                    self._log_file_handle = None
+
+                out_target = self._log_file_handle if self._log_file_handle is not None else subprocess.DEVNULL
+                self._proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(PROJECT_ROOT),
+                    stdout=out_target,
+                    stderr=out_target,
+                    shell=False,
+                    **run_kw,
+                )
+                self._active_model_dir = str(cfg["model_dir"])
+
+            deadline = time.monotonic() + float(startup_timeout)
             while time.monotonic() < deadline:
-                if self._proc.poll() is not None:
+                if self._proc is not None and self._proc.poll() is not None:
                     return False, f"XTTS-воркер завершился с кодом {self._proc.returncode} (см. {log_path.name})"
                 info = self.health(worker_url, timeout=0.8)
                 if info is not None:
@@ -373,8 +453,9 @@ class LocalXttsClient:
         if not cfg.get("enabled"):
             return None, "XTTS-v2 отключён настройками"
 
+        effective_speaker = f"wav:{cfg['custom_wav_path']}" if (cfg.get("custom_wav_path") and Path(cfg["custom_wav_path"]).exists()) else cfg["speaker"]
         cache = XttsWavCache(cfg["cache_dir"])
-        cached = cache.get(clean, cfg["speaker"], cfg["language"], cfg["speed"], cfg["model_dir"])
+        cached = cache.get(clean, effective_speaker, cfg["language"], cfg["speed"], cfg["model_dir"])
         if cached is not None:
             if out_path is not None:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -397,21 +478,25 @@ class LocalXttsClient:
             target_wav.parent.mkdir(parents=True, exist_ok=True)
 
         try:
+            synth_payload: Dict[str, Any] = {
+                "text": clean,
+                "speaker": cfg["speaker"],
+                "language": cfg["language"],
+                "speed": cfg["speed"],
+                "output_path": str(target_wav),
+            }
+            if cfg.get("custom_wav_path") and Path(cfg["custom_wav_path"]).exists():
+                synth_payload["speaker_wav"] = cfg["custom_wav_path"]
+
             code, res = _http_json(
                 f"{cfg['worker_url']}/synthesize",
-                payload={
-                    "text": clean,
-                    "speaker": cfg["speaker"],
-                    "language": cfg["language"],
-                    "speed": cfg["speed"],
-                    "output_path": str(target_wav),
-                },
+                payload=synth_payload,
                 timeout=timeout,
             )
             if code != 200 or not res.get("ok") or not XttsWavCache.is_valid_wav(target_wav):
                 raise RuntimeError(str(res.get("error") or f"HTTP {code}"))
 
-            cached_copy = cache.put(target_wav, clean, cfg["speaker"], cfg["language"], cfg["speed"], cfg["model_dir"])
+            cached_copy = cache.put(target_wav, clean, effective_speaker, cfg["language"], cfg["speed"], cfg["model_dir"])
             if own_tmp and cached_copy is not None:
                 try:
                     target_wav.unlink()
@@ -420,7 +505,8 @@ class LocalXttsClient:
                 target_wav = cached_copy
 
             dev_used = str(res.get("device") or cfg["device"])
-            return target_wav, f"XTTS-v2 ({cfg['speaker']}, {dev_used})"
+            label = Path(cfg["custom_wav_path"]).stem if synth_payload.get("speaker_wav") else cfg["speaker"]
+            return target_wav, f"XTTS-v2 ({label}, {dev_used})"
         except Exception as exc:
             if own_tmp and target_wav.exists():
                 try:
@@ -447,6 +533,45 @@ class LocalXttsClient:
             except Exception:
                 pass
             self._log_file_handle = None
+
+    def warmup_common_phrases(
+        self,
+        phrases: Optional[List[str]] = None,
+        *,
+        settings_override: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        """Фоново прогревает WAV-кэш частых коротких реплик Ноиры для мгновенного отклика."""
+        defaults = phrases or [
+            "Слушаю.",
+            "Готово.",
+            "Выполняю.",
+            "Хорошо.",
+            "Секунду.",
+        ]
+        cfg = resolve_xtts_config(settings_override)
+        if not cfg.get("enabled"):
+            return 0
+        ok_cfg, _ = self.is_configured(cfg)
+        if not ok_cfg:
+            return 0
+
+        cache = XttsWavCache(cfg["cache_dir"])
+        eff_speaker = (
+            f"wav:{cfg['custom_wav_path']}"
+            if (cfg.get("custom_wav_path") and Path(cfg["custom_wav_path"]).exists())
+            else cfg["speaker"]
+        )
+        warmed = 0
+        for phrase in defaults:
+            clean = (phrase or "").strip()
+            if not clean:
+                continue
+            if cache.get(clean, eff_speaker, cfg["language"], cfg["speed"], cfg["model_dir"]) is not None:
+                continue
+            wav_p, _ = self.synthesize_to_wav(clean, settings_override=settings_override, timeout=35.0)
+            if wav_p is not None:
+                warmed += 1
+        return warmed
 
     def stop_worker(self) -> None:
         """Корректно завершает только собственный запущенный XTTS-воркер."""

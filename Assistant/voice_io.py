@@ -14,9 +14,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QThread, Signal
 
@@ -37,6 +38,75 @@ except Exception:
         return None
 
 logger = logging.getLogger("VoiceIO")
+
+_WHISPER_LOCK = threading.Lock()
+_WHISPER_CACHE: Dict[Tuple[str, str, str], Any] = {}
+_FORCE_WHISPER_CPU: bool = False
+VALID_STT_ENGINES = ("auto", "faster_whisper", "google", "vosk")
+VALID_WHISPER_MODELS = ("tiny", "base", "small", "medium")
+
+
+def _can_use_cuda_whisper() -> bool:
+    """Проверяет, что CTranslate2 видит CUDA и на Windows доступна cublas64_12.dll."""
+    if _FORCE_WHISPER_CPU:
+        return False
+    try:
+        import ctranslate2
+
+        if getattr(ctranslate2, "get_cuda_device_count", lambda: 0)() <= 0:
+            return False
+        if os.name == "nt":
+            import ctypes
+
+            ctypes.WinDLL("cublas64_12.dll")
+        return True
+    except Exception:
+        return False
+
+
+def _get_cached_whisper_model(model_size: str = "base", force_cpu: bool = False) -> Tuple[Any, str]:
+    """Лениво загружает и кэширует модель faster-whisper (GPU CUDA при наличии или int8 CPU)."""
+    from faster_whisper import WhisperModel
+
+    size = model_size if model_size in VALID_WHISPER_MODELS else "base"
+    device = "cpu"
+    compute_type = "int8"
+    if not force_cpu and _can_use_cuda_whisper():
+        device = "cuda"
+        compute_type = "float16"
+
+    key = (size, device, compute_type)
+    with _WHISPER_LOCK:
+        if key in _WHISPER_CACHE:
+            return _WHISPER_CACHE[key], device
+        try:
+            model = WhisperModel(size, device=device, compute_type=compute_type)
+        except Exception:
+            if device != "cpu":
+                key = (size, "cpu", "int8")
+                if key in _WHISPER_CACHE:
+                    return _WHISPER_CACHE[key], "cpu"
+                model = WhisperModel(size, device="cpu", compute_type="int8")
+                device = "cpu"
+            else:
+                raise
+        _WHISPER_CACHE[key] = model
+        return model, device
+
+
+def _wav_bytes_to_float32_audio(wav_bytes: bytes) -> Tuple[Any, int]:
+    """Декодирует WAV PCM (int16/mono/stereo) в 16kHz float32 ndarray в памяти."""
+    import numpy as np
+    import wave
+
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        sr = wf.getframerate() or 16000
+        ch = max(1, int(wf.getnchannels() or 1))
+        frames = wf.readframes(wf.getnframes())
+    audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    if ch > 1 and audio.size >= ch:
+        audio = audio.reshape(-1, ch).mean(axis=1)
+    return audio, sr
 
 
 def _clean_text_for_tts(text: str) -> str:
@@ -78,12 +148,18 @@ class SpeechToTextWorker(QThread):
         language: str = "ru-RU",
         *,
         quiet_on_miss: bool = False,
+        stt_engine: str = "auto",
+        whisper_model: str = "base",
         parent=None,
     ):
         super().__init__(parent)
         self.wav_bytes = wav_bytes
         self.language = language
         self.quiet_on_miss = bool(quiet_on_miss)
+        eng = str(stt_engine or "auto").strip().lower()
+        self.stt_engine = eng if eng in VALID_STT_ENGINES else "auto"
+        wm = str(whisper_model or "base").strip().lower()
+        self.whisper_model = wm if wm in VALID_WHISPER_MODELS else "base"
 
     @staticmethod
     def _extract_google_alternatives(raw_res: Any) -> List[str]:
@@ -130,46 +206,79 @@ class SpeechToTextWorker(QThread):
         self.transcript_ready.emit(clean[0])
         return True
 
-    def run(self) -> None:
-        if not self.wav_bytes:
-            self.stt_failed.emit("Пустой аудиобуфер.")
-            return
+    def _run_whisper_model(self, model: Any, audio_input: Any, lang_short: str) -> str:
+        import inspect
 
-        # 1. Быстрая попытка локального faster-whisper (если установлен)
+        kwargs: Dict[str, Any] = {"language": lang_short, "vad_filter": False}
         try:
-            from faster_whisper import WhisperModel
+            sig_params = inspect.signature(model.transcribe).parameters
+            if "beam_size" in sig_params:
+                kwargs["beam_size"] = 3
+            if "initial_prompt" in sig_params:
+                kwargs["initial_prompt"] = "Ноира, открой, закрой, включи, выключи, сделай скриншот, громкость"
+        except Exception:
+            pass
+        segments, _ = model.transcribe(audio_input, **kwargs)
+        return " ".join(seg.text.strip() for seg in segments if getattr(seg, "text", None)).strip()
 
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-                tf.write(self.wav_bytes)
-                tmp_path = tf.name
+    def _try_faster_whisper(self) -> bool:
+        """Оффлайн-распознавание через кэшированную модель faster-whisper (с автопереходом на CPU при сбое CUDA)."""
+        global _FORCE_WHISPER_CPU
+        try:
+            model, dev_used = _get_cached_whisper_model(self.whisper_model)
+            audio_input: Any
             try:
-                model = WhisperModel("base", device="cpu", compute_type="int8")
-                segments, _ = model.transcribe(tmp_path, language="ru")
-                text = " ".join(seg.text.strip() for seg in segments).strip()
-                if self._emit_transcript([text], "Whisper"):
-                    return
-            finally:
+                audio_np, _sr = _wav_bytes_to_float32_audio(self.wav_bytes)
+                audio_input = audio_np
+            except Exception:
+                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                    tf.write(self.wav_bytes)
+                    audio_input = tf.name
+            try:
+                lang_short = (self.language or "ru-RU").split("-")[0].lower() or "ru"
                 try:
-                    os.remove(tmp_path)
-                except Exception:
-                    pass
+                    text = self._run_whisper_model(model, audio_input, lang_short)
+                except Exception as cuda_exc:
+                    if dev_used == "cuda":
+                        _FORCE_WHISPER_CPU = True
+                        emit_event(
+                            "noira",
+                            "WARNING",
+                            "VoiceSTT",
+                            f"Whisper CUDA недоступен ({cuda_exc}) — переключение на быстрый CPU int8",
+                        )
+                        model, dev_used = _get_cached_whisper_model(self.whisper_model, force_cpu=True)
+                        text = self._run_whisper_model(model, audio_input, lang_short)
+                    else:
+                        raise
+                if self._emit_transcript([text], f"Whisper-{self.whisper_model}/{dev_used}"):
+                    return True
+            finally:
+                if isinstance(audio_input, str):
+                    try:
+                        os.remove(audio_input)
+                    except Exception:
+                        pass
         except ImportError:
             pass
         except Exception as exc:
             logger.debug(f"Whisper STT fallback: {exc}")
+        return False
 
-        # 2. SpeechRecognition (Google Speech API с N-best альтернативами; при ошибке сети — повтор через локальный прокси)
+    def _try_google_stt(self) -> bool:
+        """Распознавание через Google Speech API с N-best гипотезами и таймаутом."""
         try:
             import speech_recognition as sr
 
             rec = sr.Recognizer()
+            rec.operation_timeout = 5
             with sr.AudioFile(io.BytesIO(self.wav_bytes)) as src:
                 audio = rec.record(src)
             try:
                 raw_res = rec.recognize_google(audio, language=self.language, show_all=True)
                 alts = self._extract_google_alternatives(raw_res)
                 if self._emit_transcript(alts, "STT"):
-                    return
+                    return True
             except sr.UnknownValueError:
                 pass
             except sr.RequestError:
@@ -201,36 +310,78 @@ class SpeechToTextWorker(QThread):
                                     raw_alts = payload.get("result", [{}])[0].get("alternative", [])
                                     proxy_alts = self._extract_google_alternatives(raw_alts)
                                     if self._emit_transcript(proxy_alts, "STT Proxy"):
-                                        return
+                                        return True
                     except Exception as p_exc:
                         logger.debug(f"SpeechRecognition proxy retry failed: {p_exc}")
         except ImportError:
             pass
         except Exception as exc:
             logger.debug(f"SpeechRecognition STT error: {exc}")
+        return False
+
+    def run(self) -> None:
+        if not self.wav_bytes:
+            self.stt_failed.emit("Пустой аудиобуфер.")
+            return
+
+        effective_engine = self.stt_engine
+        if effective_engine == "vosk":
+            vosk_dir = Path(__file__).resolve().parent / "models" / "vosk-model-small-ru"
+            vosk_pkg_ok = False
+            try:
+                import importlib.util
+                vosk_pkg_ok = bool(importlib.util.find_spec("vosk"))
+            except Exception:
+                vosk_pkg_ok = False
+            if not (vosk_pkg_ok and vosk_dir.exists()):
+                emit_event(
+                    "noira",
+                    "WARNING",
+                    "VoiceSTT",
+                    "Vosk или модель vosk-model-small-ru не установлены — автоматический переход на Google/Whisper",
+                )
+                effective_engine = "auto"
+
+        if effective_engine == "faster_whisper":
+            if self._try_faster_whisper():
+                return
+            emit_event("noira", "WARNING", "VoiceSTT", "faster-whisper не установлен или речь не распознана")
+            self.stt_failed.emit("Локальный faster-whisper недоступен или речь не распознана.")
+            return
+
+        # 1. Google Speech API с N-best альтернативами (лучшее качество русского и отлова «Ноира»)
+        if effective_engine in ("auto", "google"):
+            if self._try_google_stt():
+                return
+
+        # 2. Локальный оффлайн fallback faster-whisper (если интернет/Google недоступны)
+        if effective_engine == "auto":
+            if self._try_faster_whisper():
+                return
 
         # 3. Локальный оффлайн Vosk (если скачана модель в Assistant/models/vosk-model-small-ru)
-        try:
-            model_dir = Path(__file__).resolve().parent / "models" / "vosk-model-small-ru"
-            if model_dir.exists():
-                import json as _json
-                import wave as _wave
-                import vosk
+        if effective_engine in ("auto", "vosk"):
+            try:
+                model_dir = Path(__file__).resolve().parent / "models" / "vosk-model-small-ru"
+                if model_dir.exists():
+                    import json as _json
+                    import wave as _wave
+                    import vosk
 
-                with _wave.open(io.BytesIO(self.wav_bytes), "rb") as wf:
-                    sr_hz = wf.getframerate()
-                    pcm_raw = wf.readframes(wf.getnframes())
-                v_model = vosk.Model(str(model_dir))
-                v_rec = vosk.KaldiRecognizer(v_model, sr_hz)
-                v_rec.AcceptWaveform(pcm_raw)
-                res_obj = _json.loads(v_rec.FinalResult() or "{}")
-                txt = str(res_obj.get("text", "")).strip()
-                if self._emit_transcript([txt], "Vosk"):
-                    return
-        except ImportError:
-            pass
-        except Exception as exc:
-            logger.debug(f"Vosk STT fallback error: {exc}")
+                    with _wave.open(io.BytesIO(self.wav_bytes), "rb") as wf:
+                        sr_hz = wf.getframerate()
+                        pcm_raw = wf.readframes(wf.getnframes())
+                    v_model = vosk.Model(str(model_dir))
+                    v_rec = vosk.KaldiRecognizer(v_model, sr_hz)
+                    v_rec.AcceptWaveform(pcm_raw)
+                    res_obj = _json.loads(v_rec.FinalResult() or "{}")
+                    txt = str(res_obj.get("text", "")).strip()
+                    if self._emit_transcript([txt], "Vosk"):
+                        return
+            except ImportError:
+                pass
+            except Exception as exc:
+                logger.debug(f"Vosk STT fallback error: {exc}")
 
         # 4. Резерв через Google Gemini мультимодальный аудиоввод (пропускаем для фоновых проверок wake word)
         api_key = load_env_gemini_key()
@@ -239,7 +390,7 @@ class SpeechToTextWorker(QThread):
                 from google import genai
                 from google.genai import types
 
-                client = genai.Client(api_key=api_key)
+                client = genai.Client(api_key=api_key, http_options={"timeout": 8000})
                 resp = client.models.generate_content(
                     model="gemini-2.5-flash",
                     contents=[

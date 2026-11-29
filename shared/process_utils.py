@@ -166,3 +166,54 @@ def launch_no_shell(
         creationflags=creationflags,
         shell=False,
     )
+
+
+def find_python_runner(
+    prefer_gui: bool = True,
+    project_root: Optional[Path] = None,
+) -> str:
+    """
+    Возвращает абсолютный путь к pythonw.exe или python.exe, сохраняя приоритет
+    текущего окружения / .venv над базовым системным интерпретатором (sys.base_prefix)
+    и исключая скомпилированный лаунчер NoiraLimai.exe.
+    """
+    import shutil
+    import sys
+
+    root = Path(project_root) if project_root else Path(__file__).resolve().parent.parent
+    exe_names = ("pythonw.exe", "python.exe") if prefer_gui else ("python.exe", "pythonw.exe")
+    candidates: List[Path] = []
+
+    def _add_prefix(prefix_path: Optional[Path]) -> None:
+        if prefix_path is None:
+            return
+        for exe_name in exe_names:
+            candidates.append(prefix_path / "Scripts" / exe_name)
+            candidates.append(prefix_path / exe_name)
+
+    cur_exe = Path(sys.executable) if getattr(sys, "executable", "") else None
+    if cur_exe and "noiralimai" not in cur_exe.name.lower() and "python" in cur_exe.stem.lower():
+        if prefer_gui:
+            candidates.append(cur_exe.with_name("pythonw.exe"))
+        candidates.append(cur_exe)
+
+    _add_prefix(Path(sys.prefix))
+    _add_prefix(root / ".venv")
+    _add_prefix(root / "Assistant" / ".venv")
+    _add_prefix(Path(sys.base_prefix))
+    _add_prefix(Path(r"C:\Python315"))
+    _add_prefix(Path(r"C:\Program Files\Python315"))
+
+    for cand in candidates:
+        try:
+            if cand.exists() and "noiralimai" not in cand.name.lower():
+                return str(cand)
+        except Exception:
+            continue
+
+    order = ("pythonw", "python") if prefer_gui else ("python", "pythonw")
+    for name in order:
+        w = shutil.which(name)
+        if w and "noiralimai" not in Path(w).name.lower():
+            return w
+    return "pythonw.exe" if prefer_gui else "python.exe"

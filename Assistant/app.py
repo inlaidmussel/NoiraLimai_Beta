@@ -1,5 +1,5 @@
 """
-app.py - Главная точка входа десктопного приложения NoiraLimai PC Assistant v2.0.
+app.py - Главная точка входа десктопного приложения NoiraLimai PC Assistant v2.1.
 """
 
 try:
@@ -15,7 +15,7 @@ except Exception:
 try:
     import ctypes
 
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.2.0")
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.2.1")
 except Exception:
     pass
 
@@ -34,6 +34,43 @@ for _p in (str(ROOT_DIR), str(BASE_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+
+def _report_splash_stage(pct: int, stage_text: str) -> None:
+    """Обновляет прогресс и текущий этап нативного окна загрузки NoiraLimai.exe."""
+    status_path = os.environ.get("NOIRA_SPLASH_STATUS_FILE", "").strip()
+    if not status_path:
+        return
+    try:
+        tmp_path = f"{status_path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as sf:
+            sf.write(f"{int(pct)}|{stage_text}")
+        os.replace(tmp_path, status_path)
+    except Exception:
+        pass
+
+
+def _signal_splash_ready() -> None:
+    """Сигнализирует нативному окну загрузки NoiraLimai.exe о готовности к закрытию."""
+    evt_name = os.environ.get("NOIRA_SPLASH_EVENT", "").strip()
+    if not evt_name or os.name != "nt":
+        return
+    _report_splash_stage(100, "Готово! Открываю интерфейс...")
+    try:
+        import ctypes
+        h_evt = ctypes.windll.kernel32.OpenEventW(0x0002, False, evt_name)
+        if h_evt:
+            ctypes.windll.kernel32.SetEvent(h_evt)
+            ctypes.windll.kernel32.CloseHandle(h_evt)
+    except Exception:
+        pass
+
+
+_BUNDLED_FFMPEG_DIR = ROOT_DIR / "tools" / "ffmpeg"
+if _BUNDLED_FFMPEG_DIR.exists():
+    _cur_path = os.environ.get("PATH", "")
+    if str(_BUNDLED_FFMPEG_DIR) not in _cur_path:
+        os.environ["PATH"] = f"{_BUNDLED_FFMPEG_DIR}{os.pathsep}{_cur_path}"
+
 try:
     os.chdir(str(BASE_DIR))
 except Exception:
@@ -44,8 +81,9 @@ from shared.system_event_hub import emit_error, emit_event, global_event_hub
 
 setup_background_stdio(BASE_DIR / "assistant_stdio.log", max_bytes=5 * 1024 * 1024, backup_count=3)
 global_event_hub.install_global_hooks()
-global_event_hub.emit("noira", "SUCCESS", "Startup", "Инициализация модулей NoiraLimai PC Assistant v2.0")
+global_event_hub.emit("noira", "SUCCESS", "Startup", "Инициализация модулей NoiraLimai PC Assistant v2.1")
 logger = logging.getLogger("NoiraLimaiApp")
+_report_splash_stage(14, "Загрузка графического движка PySide6...")
 
 try:
     import psutil
@@ -76,6 +114,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+_report_splash_stage(34, "Загрузка ядра ИИ и системных модулей...")
 
 from app_helpers import (
     DEFAULT_SETTINGS,
@@ -111,6 +151,11 @@ from integrations_view import IntegrationsMainView
 from memory_cleaner_view import MemoryCleanerView
 from scenario_view import ScenarioMainView
 from settings_view import SettingsMainView
+from automation_hub_view import AutomationHubView
+from custom_commands import global_custom_commands
+from profiles_service import default_profile_effect_kwargs, global_profiles_mgr
+from clip_recorder import global_clip_recorder
+from telemetry_alerts import global_telemetry_alerts
 from smooth_scroll import SmoothScrollArea
 from todo_service import TaskItemDTO
 from todo_view import AlarmTriggerDialog, TodoListView
@@ -132,6 +177,7 @@ from ui_theme import (
     SVG_SCENARIOS,
     SVG_SEND,
     SVG_SETTINGS,
+    SVG_SPARKLES,
     SVG_TOOLS,
     create_svg_icon,
     play_bubble_entrance,
@@ -245,9 +291,10 @@ class MainWindow(QMainWindow):
         self._manual_listen_pending = False
         self._warned_missing_wakeword = False
         self._is_closing = False
+        self._v21_eval_tick = 0
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.setWindowTitle("NoiraLimai — Помощница для ПК v2.0")
+        self.setWindowTitle("NoiraLimai — Помощница для ПК v2.1")
         ico_file = Path(__file__).resolve().parent / "nl_assistant.ico"
         if not ico_file.exists():
             ico_file = Path(__file__).resolve().parent / "im_assistant.ico"
@@ -298,6 +345,9 @@ class MainWindow(QMainWindow):
 
         # Инициализация системного трея и голосового режима (Hands-Free по настройке)
         self._init_voice_pipeline()
+
+        # Фоновый запуск кольцевого буфера клипов (если включён в настройках v2.1)
+        QTimer.singleShot(2200, self._sync_clip_buffer_from_settings)
 
     def _ensure_autorun_registered(self):
         try:
@@ -679,11 +729,26 @@ class MainWindow(QMainWindow):
                     t_obj.stop()
                 except Exception:
                     pass
+        if getattr(self, "settings_view", None) is not None:
+            for st_obj in (
+                getattr(self.settings_view, "ram_timer", None),
+                getattr(getattr(self.settings_view, "live_console", None), "_tail_timer", None),
+                getattr(getattr(self.settings_view, "live_console", None), "_status_timer", None),
+            ):
+                if st_obj is not None:
+                    try:
+                        st_obj.stop()
+                    except Exception:
+                        pass
         self._stop_voice_listener()
         if getattr(self, "tts_speaker", None) and self.tts_speaker.isRunning():
             self.tts_speaker.stop_speaking()
             self.tts_speaker.wait(1200)
         global_xtts_client.stop_worker()
+        try:
+            global_clip_recorder.stop_buffer()
+        except Exception:
+            pass
         if getattr(self, "tray_icon", None):
             self.tray_icon.hide()
         super().closeEvent(event)
@@ -758,7 +823,7 @@ class MainWindow(QMainWindow):
 
         # Page 1: Utilities View
         self.utilities_mgr = UtilitiesManager()
-        self.utilities_view = UtilitiesView(self.utilities_mgr, self)
+        self.utilities_view = UtilitiesView(self.utilities_mgr, self, defer_refresh=True)
         self.utilities_view.back_to_chat_requested.connect(self._switch_to_chat)
         self.utilities_view.toast_requested.connect(self.show_toast)
         self.stacked_widget.addWidget(self.utilities_view)
@@ -788,11 +853,17 @@ class MainWindow(QMainWindow):
         self.stacked_widget.addWidget(self.scenario_view)
 
         # Page 6: Settings View
-        self.settings_view = SettingsMainView(self.config_mgr, self, settings_mgr=self.settings_mgr)
+        self.settings_view = SettingsMainView(
+            self.config_mgr,
+            self,
+            settings_mgr=self.settings_mgr,
+            defer_device_scan=True,
+        )
         self.settings_view.back_to_chat_requested.connect(self._switch_to_chat)
         self.settings_view.toast_requested.connect(self.show_toast)
         self.settings_view.voice_settings_changed.connect(self._on_voice_settings_changed)
         self.settings_view.tts_settings_changed.connect(self._on_tts_settings_changed)
+        self.settings_view.v21_automation_changed.connect(self._on_v21_automation_changed)
         self.stacked_widget.addWidget(self.settings_view)
 
         # Page 7: Integrations View
@@ -806,6 +877,20 @@ class MainWindow(QMainWindow):
         self.integrations_view.new_email_received.connect(lambda em: self._on_gmail_new_emails([em]))
         self.integrations_view.manual_check_report.connect(self._on_gmail_status_report)
         self.stacked_widget.addWidget(self.integrations_view)
+
+        # Page 8: Automation Hub View (Свои команды и авто-профили v2.1)
+        self.automation_view = AutomationHubView(
+            global_custom_commands,
+            global_profiles_mgr,
+            settings_mgr=self.settings_mgr,
+            scenario_mgr=self.ai_core.scenario_manager,
+            parent=self,
+        )
+        self.automation_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.automation_view.toast_requested.connect(self.show_toast)
+        self.automation_view.run_command_requested.connect(self._on_automation_run_command)
+        self.automation_view.profile_state_changed.connect(lambda _pid: self._apply_tts_toggle_ui())
+        self.stacked_widget.addWidget(self.automation_view)
 
         main_layout.addWidget(self.stacked_widget, 1)
 
@@ -856,7 +941,7 @@ class MainWindow(QMainWindow):
         brand_text_vbox.setSpacing(1)
         self.brand_title_lbl = QLabel("Noiralimai")
         self.brand_title_lbl.setObjectName("BrandTitle")
-        self.brand_sub_lbl = QLabel("PC Control v2.0")
+        self.brand_sub_lbl = QLabel("PC Control v2.1")
         self.brand_sub_lbl.setObjectName("BrandSubtitle")
         brand_text_vbox.addWidget(self.brand_title_lbl)
         brand_text_vbox.addWidget(self.brand_sub_lbl)
@@ -951,6 +1036,7 @@ class MainWindow(QMainWindow):
             ("Очистка диска", SVG_DISK),
             ("Утилиты", SVG_TOOLS),
             ("Сценарии", SVG_SCENARIOS),
+            ("Команды и профили", SVG_SPARKLES),
         ]
 
         for key_name, svg_markup in nav_items:
@@ -1159,7 +1245,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "sliding_indicator") or not target_btn:
             return
         # If target button is settings_btn (outside nav_container), hide indicator
-        if target_btn not in self.sidebar_buttons[:6]:
+        if target_btn not in self.sidebar_buttons[:7]:
             self.sliding_indicator.hide()
             return
 
@@ -1381,6 +1467,96 @@ class MainWindow(QMainWindow):
                     self.uptime_val.setText(f"{hrs}ч {mins}м")
                 except Exception:
                     pass
+
+            # v2.1: периодическая оценка авто-профилей и температурных алертов (не чаще 1 раза в 3 тика)
+            self._v21_eval_tick = getattr(self, "_v21_eval_tick", 0) + 1
+            if self._v21_eval_tick % 3 == 0:
+                self._evaluate_v21_background_monitors(snap)
+        except Exception:
+            pass
+
+    def _sync_clip_buffer_from_settings(self):
+        if getattr(self, "_is_closing", False):
+            return
+        try:
+            v21_cfg = self.settings_mgr.get_v21_automation_settings()
+            if v21_cfg.get("clips_buffer_enabled", False):
+                ok, msg = global_clip_recorder.start_buffer()
+                emit_event("noira", "INFO" if ok else "WARNING", "ClipRecorder", msg)
+            else:
+                global_clip_recorder.stop_buffer()
+        except Exception as exc:
+            emit_error("noira", "ClipRecorder", "Ошибка управления буфером клипов", exc=exc)
+
+    def _on_v21_automation_changed(self, cfg: dict):
+        self._sync_clip_buffer_from_settings()
+
+    def _on_automation_run_command(self, text: str):
+        clean_t = (text or "").strip()
+        if not clean_t:
+            return
+        self._switch_to_chat()
+        self._submit_chat_prompt(clean_t, from_voice=False)
+
+    def _evaluate_v21_background_monitors(self, snap):
+        # 1. Контекстные авто-профили (сканируем процессы только если есть активный или авто-включённый профиль)
+        try:
+            should_eval = any(p.enabled for p in global_profiles_mgr.profiles) or (
+                global_profiles_mgr.active_profile_id is not None and not global_profiles_mgr.manual_override
+            )
+            if should_eval:
+                running_procs = []
+                if psutil:
+                    for proc in psutil.process_iter(["name"]):
+                        nm = proc.info.get("name")
+                        if nm:
+                            running_procs.append(str(nm))
+                tick_ev = global_profiles_mgr.evaluate_tick(
+                    running_procs,
+                    settings_mgr=self.settings_mgr,
+                    run_scenario_fn=self.ai_core._run_profile_scenario_by_name,
+                    **default_profile_effect_kwargs(),
+                )
+                if tick_ev is not None:
+                    ev_kind, msg = tick_ev
+                    emit_event("noira", "INFO", "AutoProfiles", msg, ev_kind)
+                    self._apply_tts_toggle_ui()
+                    if hasattr(self, "automation_view"):
+                        self.automation_view.refresh_view()
+                    self.show_toast("Контекстный профиль", msg, SVG_SPARKLES)
+        except Exception:
+            pass
+
+        # 2. Неблокирующий монитор перегрева, свободного места и автовосстановление буфера клипов
+        try:
+            v21_cfg = self.settings_mgr.get_v21_automation_settings()
+            if (
+                v21_cfg.get("clips_buffer_enabled", False)
+                and not getattr(global_clip_recorder, "_stopped_by_user", False)
+                and not global_clip_recorder.is_running()
+            ):
+                ok_rec, msg_rec = global_clip_recorder.start_buffer()
+                emit_event("noira", "INFO" if ok_rec else "WARNING", "ClipRecorder", msg_rec)
+            if not v21_cfg.get("alerts_enabled", True):
+                return
+            free_gb = 999.0
+            if psutil:
+                drive_root = os.path.splitdrive(str(BASE_DIR))[0] or "C:"
+                usage = psutil.disk_usage(drive_root + "\\")
+                free_gb = round(usage.free / (1024 ** 3), 2)
+            alerts = global_telemetry_alerts.evaluate(
+                cpu_temp_c=float(getattr(snap, "cpu_temp_c", 0.0) or 0.0),
+                gpu_temp_c=float(getattr(snap, "gpu_temp_c", 0.0) or 0.0),
+                disk_free_gb=free_gb,
+                enabled=True,
+                cpu_threshold=int(v21_cfg.get("alert_cpu_temp_c", 85)),
+                gpu_threshold=int(v21_cfg.get("alert_gpu_temp_c", 85)),
+                disk_threshold_gb=float(v21_cfg.get("alert_disk_free_gb", 10)),
+                net_probe_fn=lambda: True,
+            )
+            for al in alerts:
+                emit_event("noira", al.severity, "TelemetryAlert", al.title, al.message)
+                self.show_toast(al.title, al.message, SVG_INFO)
         except Exception:
             pass
 
@@ -1471,6 +1647,10 @@ class MainWindow(QMainWindow):
         elif any(k in norm_name for k in ("СЦЕНАРИИ", "SCENARIOS")):
             self.stacked_widget.setCurrentIndexAnimated(5)
             QTimer.singleShot(160, self.scenario_view.refresh_view)
+        elif any(k in norm_name for k in ("КОМАНДЫ", "ПРОФИЛИ", "AUTOMATION")):
+            self.stacked_widget.setCurrentIndexAnimated(8)
+            if hasattr(self, "automation_view"):
+                QTimer.singleShot(160, self.automation_view.refresh_view)
         elif any(k in norm_name for k in ("НАСТРОЙКИ", "SETTINGS")):
             self.stacked_widget.setCurrentIndexAnimated(6)
             QTimer.singleShot(160, self.settings_view.refresh_view)
@@ -1772,6 +1952,7 @@ class MainWindow(QMainWindow):
         else:
             if notify:
                 emit_event("noira", "SUCCESS", "VoiceTTS", "Озвучка голосового помощника включена")
+            QTimer.singleShot(250, self._prewarm_xtts_async)
 
     def _on_tts_toggle_clicked(self):
         new_state = not self._is_tts_output_enabled()
@@ -1789,6 +1970,8 @@ class MainWindow(QMainWindow):
         self._apply_tts_toggle_ui(is_on)
         if not is_on and getattr(self, "tts_speaker", None) and self.tts_speaker.isRunning():
             self.tts_speaker.stop_speaking()
+        elif is_on:
+            QTimer.singleShot(250, self._prewarm_xtts_async)
 
     def _prewarm_xtts_async(self):
         if getattr(self, "_is_closing", False):
@@ -1801,7 +1984,7 @@ class MainWindow(QMainWindow):
         import threading
 
         def _warm():
-            ok, info = global_xtts_client.ensure_worker_running(tts_cfg, startup_timeout=65.0)
+            ok, info = global_xtts_client.ensure_worker_running(tts_cfg, startup_timeout=110.0)
             if ok and isinstance(info, dict):
                 emit_event(
                     "noira",
@@ -1809,6 +1992,10 @@ class MainWindow(QMainWindow):
                     "VoiceTTS",
                     f"Coqui XTTS-v2 прогрет ({info.get('device')}, {tts_cfg.get('speaker')})",
                 )
+                try:
+                    global_xtts_client.warmup_common_phrases(settings_override=self.settings_mgr.get_tts_settings())
+                except Exception:
+                    pass
 
         threading.Thread(target=_warm, daemon=True, name="XTTSPrewarm").start()
 
@@ -1819,10 +2006,10 @@ class MainWindow(QMainWindow):
         if voice_cfg.get("voice_handsfree_enabled", False):
             self._apply_voice_status_ui(STATE_PAUSED, "Запуск голосового режима...")
             QTimer.singleShot(800, lambda: self._sync_voice_listener_from_settings(force_start=True))
-            if self._is_tts_output_enabled():
-                QTimer.singleShot(1400, self._prewarm_xtts_async)
         else:
             self._apply_voice_status_ui("off", "Hands-Free отключён в настройках")
+        if self._is_tts_output_enabled():
+            QTimer.singleShot(1400, self._prewarm_xtts_async)
 
     def _init_tray_icon(self):
         try:
@@ -2008,7 +2195,14 @@ class MainWindow(QMainWindow):
         if getattr(self, "stt_worker", None) and self.stt_worker.isRunning():
             return
         self._pending_wake_wav = None
-        worker = SpeechToTextWorker(wav_bytes, language="ru-RU", parent=self)
+        stt_cfg = self.settings_mgr.get_stt_settings()
+        worker = SpeechToTextWorker(
+            wav_bytes,
+            language="ru-RU",
+            stt_engine=stt_cfg.get("stt_engine", "auto"),
+            whisper_model=stt_cfg.get("stt_whisper_model", "base"),
+            parent=self,
+        )
         worker.transcript_ready.connect(self._on_stt_transcript_ready)
         worker.stt_failed.connect(self._on_stt_failed)
         worker.finished.connect(lambda w=worker: self._cleanup_stt_worker(w))
@@ -2020,10 +2214,13 @@ class MainWindow(QMainWindow):
             # Не теряем следующую фразу пользователя, пока STT ещё проверяет предыдущее «Ноира»
             self._pending_wake_wav = wav_bytes
             return
+        stt_cfg = self.settings_mgr.get_stt_settings()
         worker = SpeechToTextWorker(
             wav_bytes,
             language="ru-RU",
             quiet_on_miss=True,
+            stt_engine=stt_cfg.get("stt_engine", "auto"),
+            whisper_model=stt_cfg.get("stt_whisper_model", "base"),
             parent=self,
         )
         worker.transcript_alternatives.connect(self._on_wake_stt_alternatives)
@@ -2240,10 +2437,71 @@ class MainWindow(QMainWindow):
 
 
 # -----------------------------------------------------------------------------
-# Entry Point
+# Splash Screen (Fallback when launched directly without NoiraLimai.exe) & Entry Point
 # -----------------------------------------------------------------------------
+class _NoiraFallbackSplash(QFrame):
+    """Резервный экран загрузки для прямого запуска app.py без нативного NoiraLimai.exe."""
+
+    def __init__(self, ico_path: Path):
+        super().__init__()
+        self.setWindowFlags(Qt.SplashScreen | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setFixedSize(470, 240)
+        self.setStyleSheet(
+            "QFrame { background-color: #0B0D14; border: 1px solid #272B40; border-radius: 16px; }"
+            "QLabel { border: none; background: transparent; color: #F8FAFC; }"
+        )
+        root = QVBoxLayout(self)
+        root.setContentsMargins(28, 24, 28, 22)
+        root.setSpacing(12)
+
+        top = QHBoxLayout()
+        top.setSpacing(16)
+        icon_lbl = QLabel()
+        icon_lbl.setFixedSize(68, 68)
+        png_path = ico_path.parent / "icon.png"
+        pm_src = png_path if png_path.exists() else ico_path
+        if pm_src.exists():
+            pm = QtGui.QPixmap(str(pm_src)).scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            icon_lbl.setPixmap(pm)
+        top.addWidget(icon_lbl)
+
+        txt_col = QVBoxLayout()
+        txt_col.setSpacing(4)
+        title_lbl = QLabel("NoiraLimai  v2.1")
+        title_lbl.setStyleSheet("font-size: 20px; font-weight: 700; color: #F8FAFC; border: none; background: transparent;")
+        sub_lbl = QLabel("Персональная умная ИИ-помощница")
+        sub_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; border: none; background: transparent;")
+        txt_col.addWidget(title_lbl)
+        txt_col.addWidget(sub_lbl)
+        txt_col.addStretch(1)
+        top.addLayout(txt_col, 1)
+        root.addLayout(top)
+        root.addStretch(1)
+
+        self.stage_lbl = QLabel("Инициализация главного окна и служб...")
+        self.stage_lbl.setStyleSheet("font-size: 12px; color: #CBD5E1; border: none; background: transparent;")
+        root.addWidget(self.stage_lbl)
+
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setValue(35)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(7)
+        self.bar.setStyleSheet(
+            "QProgressBar { background: #181B2A; border-radius: 3px; border: none; }"
+            "QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7C3AED, stop:1 #38BDF8); border-radius: 3px; }"
+        )
+        root.addWidget(self.bar)
+
+    def set_stage(self, pct: int, text: str) -> None:
+        self.bar.setValue(max(0, min(100, int(pct))))
+        self.stage_lbl.setText(text)
+        QApplication.processEvents()
+
+
 def main():
     log_file = BASE_DIR / "assistant_startup.log"
+    fallback_splash = None
     with open(log_file, "a", encoding="utf-8") as lf:
         lf.write(f"\n--- Startup at {datetime.datetime.now()} | PID: {os.getpid()} | PPID: {os.getppid()} | Args: {sys.argv} ---\n")
         try:
@@ -2259,13 +2517,16 @@ def main():
 
         # Если запуск был вспомогательным или фоновым, не трогаем главное окно
         if any(arg in str(sys.argv).lower() for arg in ["--hidden", "telegram_userbot", "userbot"]):
+            _signal_splash_ready()
             sys.exit(0)
 
         ERROR_ALREADY_EXISTS = 183
         mutex_name = "Global\\AI_PC_Assistant_App_Instance_Mutex"
         _app_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, mutex_name)
         if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-            hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v2.0")
+            hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v2.1")
+            if not hwnd:
+                hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v2.0")
             if not hwnd:
                 hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощник для ПК v2.0")
             if not hwnd:
@@ -2286,11 +2547,13 @@ def main():
                     ctypes.windll.user32.SetForegroundWindow(hwnd)
                 except Exception:
                     pass
+                _signal_splash_ready()
                 sys.exit(0)
             else:
                 with open(log_file, "a", encoding="utf-8") as lf:
                     lf.write("Mutex already exists but no window found; proceeding.\n")
 
+        _report_splash_stage(56, "Инициализация графической подсистемы Qt...")
         app = QApplication(sys.argv)
         global_event_hub.install_qt_message_handler()
         with open(log_file, "a", encoding="utf-8") as lf:
@@ -2324,24 +2587,55 @@ def main():
         palette.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor("#FFFFFF"))
         app.setPalette(palette)
 
+        show_fallback_splash = (
+            not os.environ.get("NOIRA_SPLASH_EVENT")
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen"
+            and "--hidden" not in sys.argv
+            and "--minimized" not in sys.argv
+        )
+        if show_fallback_splash:
+            fallback_splash = _NoiraFallbackSplash(ico_file)
+            screen = app.primaryScreen()
+            if screen:
+                geo = screen.availableGeometry()
+                fallback_splash.move(geo.center() - fallback_splash.rect().center())
+            fallback_splash.show()
+            app.processEvents()
+
+        _report_splash_stage(72, "Сборка вкладок, AI-ядра и голосового модуля...")
+        if fallback_splash:
+            fallback_splash.set_stage(72, "Сборка вкладок, AI-ядра и голосового модуля...")
+
         with open(log_file, "a", encoding="utf-8") as lf:
             lf.write("Instantiating MainWindow...\n")
         window = MainWindow()
         with open(log_file, "a", encoding="utf-8") as lf:
             lf.write("MainWindow instantiated.\n")
 
+        _report_splash_stage(95, "Запуск интерфейса и фоновых служб...")
+        if fallback_splash:
+            fallback_splash.set_stage(95, "Запуск интерфейса и фоновых служб...")
+
         if "--hidden" in sys.argv or "--minimized" in sys.argv:
             window.showMinimized()
+            win32_show_cmd = 2  # SW_SHOWMINIMIZED
         elif "--normal" in sys.argv:
             window.show()
+            win32_show_cmd = 1  # SW_SHOWNORMAL
         elif "--fullscreen" in sys.argv:
             window.showFullScreen()
+            win32_show_cmd = 3  # SW_SHOWMAXIMIZED
         else:
             window.showMaximized()
+            win32_show_cmd = 3  # SW_SHOWMAXIMIZED
 
+        hwnd = 0
         try:
             hwnd = int(window.winId())
-            if ico_file.exists():
+            if hwnd:
+                ctypes.windll.user32.ShowWindow(hwnd, win32_show_cmd)
+            if ico_file.exists() and hwnd:
                 # LoadImageW with LR_LOADFROMFILE = 0x0010
                 hicon_big = ctypes.windll.user32.LoadImageW(None, str(ico_file), 1, 32, 32, 0x00000010)
                 hicon_small = ctypes.windll.user32.LoadImageW(None, str(ico_file), 1, 16, 16, 0x00000010)
@@ -2352,22 +2646,58 @@ def main():
         except Exception:
             pass
 
-        with open(log_file, "a", encoding="utf-8") as lf:
-            lf.write(f"MainWindow shown. winId: {int(window.winId())}, isVisible: {window.isVisible()}\n")
-
         if "--hidden" not in sys.argv and "--minimized" not in sys.argv:
             with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write("Calling window.raise_() and activateWindow()...\n")
+            if not window.isVisible():
+                window.showMaximized() if win32_show_cmd == 3 else window.show()
+                if hwnd:
+                    try:
+                        ctypes.windll.user32.ShowWindow(hwnd, win32_show_cmd)
+                    except Exception:
+                        pass
             window.raise_()
             window.activateWindow()
+            try:
+                if hwnd:
+                    ctypes.windll.user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+
+        app.processEvents()
+        win32_vis = False
+        try:
+            if hwnd:
+                win32_vis = bool(ctypes.windll.user32.IsWindowVisible(hwnd))
+        except Exception:
+            pass
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write(f"MainWindow shown. winId: {hwnd}, isVisible: {window.isVisible()}, win32Visible: {win32_vis}\n")
+
+        _signal_splash_ready()
+        if fallback_splash:
+            fallback_splash.close()
+            fallback_splash.deleteLater()
+            fallback_splash = None
+
         with open(log_file, "a", encoding="utf-8") as lf:
             lf.write("Entering app.exec()...\n")
         exit_code = app.exec()
         with open(log_file, "a", encoding="utf-8") as lf:
             lf.write(f"app.exec() ended with code {exit_code}.\n")
+        try:
+            logging.shutdown()
+        except Exception:
+            pass
         sys.exit(exit_code)
 
     except Exception as e:
+        _signal_splash_ready()
+        if fallback_splash:
+            try:
+                fallback_splash.close()
+            except Exception:
+                pass
         with open(log_file, "a", encoding="utf-8") as lf:
             lf.write(f"CRITICAL ERROR in main(): {e}\n")
             import traceback

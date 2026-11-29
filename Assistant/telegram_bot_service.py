@@ -30,7 +30,7 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-from shared.process_utils import open_with_os
+from shared.process_utils import find_python_runner as _shared_find_python_runner, open_with_os
 from shared.system_event_hub import emit_event
 
 try:
@@ -117,29 +117,8 @@ MASTER_PASSWORD  = ""
 
 
 def find_python_runner(prefer_gui: bool = True) -> str:
-    """Возвращает абсолютный путь к pythonw.exe или python.exe, исключая NoiraLimai.exe."""
-    candidates = []
-    if prefer_gui:
-        candidates.extend([
-            Path(sys.base_prefix) / "pythonw.exe",
-            Path(sys.prefix) / "pythonw.exe",
-            Path(r"C:\Python315\pythonw.exe"),
-            Path(r"C:\Program Files\Python315\pythonw.exe"),
-        ])
-    candidates.extend([
-        Path(sys.base_prefix) / "python.exe",
-        Path(sys.prefix) / "python.exe",
-        Path(r"C:\Python315\python.exe"),
-        Path(r"C:\Program Files\Python315\python.exe"),
-    ])
-    for c in candidates:
-        if c.exists() and "noiralimai" not in c.name.lower():
-            return str(c)
-    import shutil
-    w = shutil.which("pythonw") or shutil.which("python")
-    if w and "noiralimai" not in Path(w).name.lower():
-        return w
-    return "pythonw.exe"
+    """Возвращает абсолютный путь к pythonw.exe или python.exe (с приоритетом .venv)."""
+    return _shared_find_python_runner(prefer_gui=prefer_gui, project_root=MAIN_APP_DIR.parent)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -511,7 +490,7 @@ class TelegramBotService:
                 p = psutil.Process(self._known_pid)
                 if p.is_running() and p.status() != psutil.STATUS_ZOMBIE:
                     p_name = p.name().lower()
-                    if "pcassistant" in p_name or "python" in p_name:
+                    if "pcassistant" in p_name or "python" in p_name or "noiralimai" in p_name:
                         return [p]
             except Exception:
                 self._known_pid = None
@@ -529,13 +508,13 @@ class TelegramBotService:
                 name = pe.szExeFile.decode('utf-8', errors='ignore').lower()
                 if 'pcassistant' in name:
                     found_pids.append(pe.th32ProcessID)
-                elif 'python' in name:
+                elif 'python' in name or 'noiralimai' in name:
                     py_pids.append(pe.th32ProcessID)
                 if not ctypes.windll.kernel32.Process32Next(hSnap, ctypes.byref(pe)):
                     break
         ctypes.windll.kernel32.CloseHandle(hSnap)
 
-        # Проверяем cmdline для найденных python-процессов
+        # Проверяем cmdline для найденных python / NoiraLimai воркер-процессов
         if py_pids:
             for pid in py_pids:
                 try:
@@ -559,7 +538,7 @@ class TelegramBotService:
                     pname = (p.info['name'] or '').lower()
                     if 'pcassistant' in pname:
                         procs.append(p)
-                    elif 'python' in pname:
+                    elif 'python' in pname or 'noiralimai' in pname:
                         cmd = p.info['cmdline'] or []
                         if any('telegram_userbot.py' in arg.lower() for arg in cmd):
                             procs.append(p)
@@ -654,10 +633,19 @@ class TelegramBotService:
 
         try:
             proc_handle = None
-            # 1. Приоритетно запускаем telegram_userbot.py через pythonw, чтобы свежий код работал сразу
+            # 1. Приоритетно запускаем telegram_userbot.py (через NoiraLimai.exe воркер при админ-правах, иначе pythonw)
             if TGBOT_SCRIPT.exists():
-                runner = find_python_runner(prefer_gui=True)
-                cmd = [runner, str(TGBOT_SCRIPT), "--hidden"]
+                noira_exe = MAIN_APP_DIR / "NoiraLimai.exe"
+                is_admin = False
+                try:
+                    is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+                except Exception:
+                    is_admin = False
+                if is_admin and noira_exe.exists():
+                    cmd = [str(noira_exe), "--noira-worker", str(TGBOT_SCRIPT), "--hidden"]
+                else:
+                    runner = find_python_runner(prefer_gui=True)
+                    cmd = [runner, str(TGBOT_SCRIPT), "--hidden"]
                 proc_handle = subprocess.Popen(
                     cmd,
                     cwd=str(TGBOT_DIR),

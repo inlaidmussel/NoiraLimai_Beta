@@ -4,8 +4,10 @@ playlist_manager.py - Менеджер плейлистов для Discord-бо�
 """
 
 import os
+import re
 import json
 import time
+import urllib.request
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -115,3 +117,138 @@ def list_playlists() -> List[Dict[str, Any]]:
             "updated_at": v.get("updated_at", 0)
         })
     return sorted(res, key=lambda x: x["name"].lower())
+
+
+def add_track_to_playlist(name: str, track: str, author: str = "") -> Tuple[bool, str]:
+    """Добавляет трек в существующий плейлист или создаёт новый при отсутствии."""
+    clean = _clean_name(name)
+    clean_track = (track or "").strip()
+    if not clean:
+        return False, "Не указано название плейлиста."
+    if not clean_track:
+        return False, "Не указан трек для добавления."
+
+    data = load_playlists()
+    key = clean.lower()
+    entry = data.get(key)
+    if entry is None:
+        return save_playlist(clean, [clean_track], author=author)
+
+    tracks = list(entry.get("tracks", []))
+    if clean_track in tracks:
+        return True, f"Трек «{clean_track}» уже есть в плейлисте «{entry.get('name', clean)}»."
+    tracks.append(clean_track)
+    entry["tracks"] = tracks
+    entry["updated_at"] = time.time()
+    entry["track_count"] = len(tracks)
+    if save_all_playlists(data):
+        return True, f"Трек «{clean_track}» добавлен в плейлист «{entry.get('name', clean)}» ({len(tracks)} шт.)."
+    return False, "Ошибка сохранения файла плейлистов."
+
+
+def _fetch_text_url(url: str, timeout: float = 8.0) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
+def _extract_tracks_from_spotify_html(html: str) -> Tuple[str, List[str]]:
+    tracks: List[str] = []
+    title = "Spotify Плейлист"
+
+    m_next = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.DOTALL)
+    if m_next:
+        try:
+            payload = json.loads(m_next.group(1))
+            entity = payload.get("props", {}).get("pageProps", {}).get("state", {}).get("data", {}).get("entity", {})
+            if entity.get("name"):
+                title = str(entity["name"])
+            for tr in entity.get("trackList", []) or []:
+                t_name = str(tr.get("title") or tr.get("name") or "").strip()
+                sub = str(tr.get("subtitle") or "").strip()
+                if t_name:
+                    tracks.append(f"{sub} - {t_name}" if sub else t_name)
+        except Exception:
+            pass
+
+    if not tracks:
+        m_title = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', html)
+        if m_title:
+            title = m_title.group(1).strip()
+        for m in re.finditer(r'"title"\s*:\s*"([^"]{2,120})"\s*,\s*"subtitle"\s*:\s*"([^"]{1,100})"', html):
+            t_name, artist = m.group(1).strip(), m.group(2).strip()
+            entry = f"{artist} - {t_name}" if artist else t_name
+            if entry not in tracks:
+                tracks.append(entry)
+    return title, tracks
+
+
+def _extract_tracks_from_yandex_payload(raw_text: str) -> Tuple[str, List[str]]:
+    tracks: List[str] = []
+    title = "Яндекс Музыка Плейлист"
+
+    try:
+        data = json.loads(raw_text)
+        pl = data.get("playlist", data)
+        if isinstance(pl, dict):
+            if pl.get("title"):
+                title = str(pl["title"])
+            for tr in pl.get("tracks", []) or []:
+                if not isinstance(tr, dict):
+                    continue
+                t_title = str(tr.get("title") or "").strip()
+                artists = [str(a.get("name") or "").strip() for a in (tr.get("artists") or []) if isinstance(a, dict) and a.get("name")]
+                if t_title:
+                    tracks.append(f"{', '.join(artists)} - {t_title}" if artists else t_title)
+        if tracks:
+            return title, tracks
+    except Exception:
+        pass
+
+    m_title = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', raw_text)
+    if m_title:
+        title = m_title.group(1).strip()
+    for m in re.finditer(r'"title"\s*:\s*"([^"]{2,120})"[^}]{0,260}"artists"\s*:\s*\[\s*\{[^}]*"name"\s*:\s*"([^"]{1,100})"', raw_text):
+        t_name, artist = m.group(1).strip(), m.group(2).strip()
+        entry = f"{artist} - {t_name}" if artist else t_name
+        if entry not in tracks:
+            tracks.append(entry)
+    return title, tracks
+
+
+def parse_external_playlist_tracks(url: str, raw_content: Optional[str] = None, limit: int = 40) -> Tuple[str, List[str]]:
+    """Извлекает список треков из публичной ссылки Яндекс.Музыки или Spotify."""
+    clean_url = (url or "").strip()
+    low = clean_url.lower()
+
+    if "open.spotify.com" in low:
+        embed_url = clean_url
+        m = re.search(r"open\.spotify\.com/(playlist|album|track)/([A-Za-z0-9]+)", clean_url)
+        if m and "/embed/" not in low:
+            embed_url = f"https://open.spotify.com/embed/{m.group(1)}/{m.group(2)}"
+        html = raw_content if raw_content is not None else _fetch_text_url(embed_url)
+        title, tracks = _extract_tracks_from_spotify_html(html)
+        return title, tracks[:limit]
+
+    if "music.yandex." in low:
+        raw = raw_content
+        if raw is None:
+            m_ym = re.search(r"/users/([^/]+)/playlists/(\d+)", clean_url)
+            if m_ym:
+                api_url = f"https://music.yandex.ru/handlers/playlist.jsx?owner={m_ym.group(1)}&kinds={m_ym.group(2)}"
+                try:
+                    raw = _fetch_text_url(api_url)
+                except Exception:
+                    raw = _fetch_text_url(clean_url)
+            else:
+                raw = _fetch_text_url(clean_url)
+        title, tracks = _extract_tracks_from_yandex_payload(raw)
+        return title, tracks[:limit]
+
+    return "", []

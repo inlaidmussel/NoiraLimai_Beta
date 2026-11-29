@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import List
 
 from PySide6 import QtCore, QtGui
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -28,10 +28,11 @@ class UtilityCardWidget(QFrame):
     launch_requested = Signal(object)
     install_requested = Signal(object)
 
-    def __init__(self, util: UtilityInfo, mgr: UtilitiesManager, parent=None):
+    def __init__(self, util: UtilityInfo, mgr: UtilitiesManager, parent=None, defer_refresh: bool = False):
         super().__init__(parent)
         self.util = util
         self.mgr = mgr
+        self._defer_refresh = defer_refresh
         self.setObjectName("UtilityCard")
         self._build_card()
 
@@ -83,7 +84,13 @@ class UtilityCardWidget(QFrame):
         bot_row.addWidget(self.action_btn)
 
         vbox.addLayout(bot_row)
-        self.refresh_state()
+        if not self._defer_refresh:
+            self.refresh_state()
+        else:
+            self.status_badge.setText("ПРОВЕРКА...")
+            self.status_badge.setObjectName("UtilityStatusNotInstalled")
+            self.action_btn.setText("  ОТКРЫТЬ")
+            self.action_btn.setEnabled(True)
 
     def refresh_state(self):
         is_inst = self.mgr.is_installed(self.util)
@@ -147,13 +154,17 @@ class UtilitiesView(QWidget):
     back_to_chat_requested = Signal()
     toast_requested = Signal(str, str, str)
 
-    def __init__(self, mgr: UtilitiesManager, parent=None):
+    def __init__(self, mgr: UtilitiesManager, parent=None, defer_refresh: bool = False):
         super().__init__(parent)
         self.mgr = mgr
         self.cards: List[UtilityCardWidget] = []
         self.active_category = "Все"
         self._current_workers = []
+        self._defer_refresh = defer_refresh
+        self._refreshed_once = not defer_refresh
         self._build_ui()
+        if defer_refresh:
+            QTimer.singleShot(350, self.refresh_all)
 
     def _build_ui(self):
         self.setObjectName("UtilitiesViewContainer")
@@ -215,7 +226,7 @@ class UtilitiesView(QWidget):
         self.grid.setSpacing(12)
 
         for i, util in enumerate(self.mgr.catalog):
-            card = UtilityCardWidget(util, self.mgr)
+            card = UtilityCardWidget(util, self.mgr, defer_refresh=self._defer_refresh)
             card.launch_requested.connect(self._on_launch_utility)
             card.install_requested.connect(self._on_install_utility)
             self.cards.append(card)
@@ -223,6 +234,16 @@ class UtilitiesView(QWidget):
 
         scroll.setWidget(container)
         layout.addWidget(scroll, 1)
+
+    def refresh_all(self):
+        self._refreshed_once = True
+        for card in self.cards:
+            card.refresh_state()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._refreshed_once:
+            self.refresh_all()
 
     def _on_filter_clicked(self, cat: str, clicked_btn: QPushButton):
         self.active_category = cat

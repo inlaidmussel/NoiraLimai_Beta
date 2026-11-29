@@ -12,11 +12,13 @@ integrations_view.py - Пользовательский интерфейс ра�
 import sys
 import os
 import json
+import time
 from pathlib import Path
 from typing import Dict, Any, Optional
 
 import webbrowser
 
+from PySide6 import QtGui
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame,
     QScrollArea, QLineEdit, QComboBox, QCheckBox, QSizePolicy, QSlider, QStyle,

@@ -1,6 +1,6 @@
 [project]
 name = "noiralimai-pc"
-version = "2.0.0"
+version = "2.1.0"
 description = "NoiraLimai PC Control — десктопный ИИ-ассистент, Telegram Userbot и Discord-бот для Windows"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -48,11 +48,16 @@ line-length = 120
 exclude = [
     ".git",
     ".venv",
+    ".venv_tts",
     "venv",
     "env",
     "__pycache__",
     "build",
     "dist",
+    "voices",
+    "tools",
+    "installer/payload",
+    "installer/dist",
     "tgbotforpc/build",
     "tgbotforpc/dist",
 ]

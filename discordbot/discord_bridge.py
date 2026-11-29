@@ -546,6 +546,21 @@ class DiscordBridgeManager:
             await self.update_live_state(bot, force=True)
             return res_msg
 
+        if action in ("add_to_playlist", "addtrack", "like_track"):
+            pl_name = str(params.get("playlist_name") or params.get("name") or "Избранное").strip()
+            if not music_cog:
+                return "Модуль музыки не загружен."
+            from playlist_manager import add_track_to_playlist
+
+            for g in bot.guilds:
+                q = music_cog.get_queue(g.id)
+                if q and q.current:
+                    track_label = q.current.title or q.current.webpage_url
+                    _, res_msg = add_track_to_playlist(pl_name, track_label, author="NoiraLimai PC")
+                    await self.update_live_state(bot, force=True)
+                    return res_msg
+            return "Сейчас в Discord ничего не играет."
+
         if action in ("clear_queue", "clear"):
             if music_cog:
                 for vc in bot.voice_clients:

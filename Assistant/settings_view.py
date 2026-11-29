@@ -21,7 +21,7 @@ from typing import Optional
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame,
     QLineEdit, QSlider, QProgressBar, QStackedWidget,
-    QCheckBox, QComboBox, QFileDialog
+    QCheckBox, QComboBox, QFileDialog, QSpinBox
 )
 from PySide6.QtCore import Qt, Signal, QTimer, QThread, QObject, QEvent
 from PySide6.QtGui import QPixmap
@@ -33,10 +33,11 @@ if _PROJECT_ROOT not in sys.path:
 from backend_engine import SettingsManager
 from config_manager import ConfigManager, global_config_mgr
 from live_console_widget import LiveConsolePanel
-from shared.local_xtts import SOFT_XTTS_VOICES, global_xtts_client, resolve_xtts_config
+from shared.local_xtts import SOFT_XTTS_VOICES, global_xtts_client, list_available_voices, resolve_xtts_config
 from shared.system_event_hub import emit_event, emit_probe
 from shared.wake_phrase import NOIRA_MODEL_ID, is_noira_wake_model
 from smooth_scroll import SmoothScrollArea
+from system_doctor import check_github_latest_release, run_system_health_audit
 from voice_listener import BUILTIN_WAKE_MODELS, get_voice_capabilities, list_input_devices
 
 # SVG Иконки для интерфейса настроек
@@ -283,12 +284,14 @@ class SettingsMainView(QWidget):
     toast_requested = Signal(str, str, str)  # title, message, icon_svg
     voice_settings_changed = Signal(dict)
     tts_settings_changed = Signal(dict)
+    v21_automation_changed = Signal(dict)
 
     def __init__(
         self,
         config_mgr: Optional[ConfigManager] = None,
         parent=None,
         settings_mgr: Optional[SettingsManager] = None,
+        defer_device_scan: bool = False,
     ):
         super().__init__(parent)
         self.config_mgr = config_mgr or global_config_mgr
@@ -297,19 +300,24 @@ class SettingsMainView(QWidget):
         self.faq_items = []
         self.faq_active_category = "all"
         self.faq_chips = {}
+        self._defer_device_scan = bool(defer_device_scan)
 
         self._build_ui()
         self._wheel_guard = _NoWheelUnlessFocusedFilter(self.scroll_area, self)
         for ctrl in (*self.findChildren(QComboBox), *self.findChildren(QSlider)):
             ctrl.setFocusPolicy(Qt.StrongFocus)
             ctrl.installEventFilter(self._wheel_guard)
-        self._load_values()
+        self._load_values(skip_device_scan=self._defer_device_scan)
 
-        # Таймер для живого обновления потребления памяти через psutil
+        # Таймер для живого обновления потребления памяти через psutil (только пока вкладка открыта)
         self.ram_timer = QTimer(self)
-        self.ram_timer.setInterval(1200)
-        self.ram_timer.timeout.connect(self._update_live_ram)
+        self.ram_timer.setInterval(2000)
+        self.ram_timer.timeout.connect(self._on_ram_timer_tick)
         self.ram_timer.start()
+
+    def _on_ram_timer_tick(self):
+        if self.isVisible():
+            self._update_live_ram()
 
     def _build_ui(self):
         self.setObjectName("SettingsMainViewContainer")
@@ -739,6 +747,12 @@ class SettingsMainView(QWidget):
         cards_layout.addWidget(self.card_voice)
 
         # ---------------------------------------------------------------------
+        # КАРТОЧКА 3.5: Автоматизация v2.1 (Клипы, Алерты и Доктор системы)
+        # ---------------------------------------------------------------------
+        self.card_v21 = self._build_v21_automation_card()
+        cards_layout.addWidget(self.card_v21)
+
+        # ---------------------------------------------------------------------
         # КАРТОЧКА 4: База знаний и FAQ (Все настройки, интеграции и возможности)
         # ---------------------------------------------------------------------
         self.card_faq = self._build_faq_card()
@@ -820,7 +834,7 @@ class SettingsMainView(QWidget):
         # ---------------------------------------------------------------------
         # 4. Отдельная панель: Live-консоль реального времени
         # ---------------------------------------------------------------------
-        self.live_console = LiveConsolePanel(self)
+        self.live_console = LiveConsolePanel(self, defer_initial_poll=self._defer_device_scan)
         self.live_console.error_count_changed.connect(self._on_console_error_count_changed)
         self.tab_stack.addWidget(self.live_console)
         self._switch_tab(0)
@@ -1178,6 +1192,64 @@ class SettingsMainView(QWidget):
         tts_spk_row.addWidget(self.tts_speaker_combo, 1)
         card_layout.addLayout(tts_spk_row)
 
+        # Строка клонирования голоса (.wav референс) + прогрев кэша
+        tts_wav_row = QHBoxLayout()
+        tts_wav_row.setSpacing(8)
+        tts_wav_lbl = QLabel("Клон голоса (.wav):")
+        tts_wav_lbl.setFixedWidth(150)
+        tts_wav_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+        tts_wav_row.addWidget(tts_wav_lbl)
+
+        self.tts_custom_wav_combo = QComboBox()
+        self.tts_custom_wav_combo.setObjectName("TtsCustomWavCombo")
+        self.tts_custom_wav_combo.setFixedHeight(36)
+        self.tts_custom_wav_combo.setStyleSheet(combo_style)
+        self._populate_custom_voice_wavs()
+        tts_wav_row.addWidget(self.tts_custom_wav_combo, 1)
+
+        self.tts_browse_wav_btn = QPushButton("📂 Свой .wav")
+        self.tts_browse_wav_btn.setCursor(Qt.PointingHandCursor)
+        self.tts_browse_wav_btn.setFixedHeight(36)
+        self.tts_browse_wav_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #161622;
+                border: 1px solid #2a2a3e;
+                border-radius: 8px;
+                color: #cbd5e1;
+                font-size: 12px;
+                font-weight: 600;
+                padding: 0 12px;
+            }
+            QPushButton:hover {
+                border-color: #8b5cf6;
+                color: #ffffff;
+            }
+        """)
+        self.tts_browse_wav_btn.clicked.connect(self._browse_custom_voice_wav)
+        tts_wav_row.addWidget(self.tts_browse_wav_btn)
+
+        self.tts_warmup_btn = QPushButton("⚡ Прогреть кэш")
+        self.tts_warmup_btn.setCursor(Qt.PointingHandCursor)
+        self.tts_warmup_btn.setFixedHeight(36)
+        self.tts_warmup_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #161622;
+                border: 1px solid #2a2a3e;
+                border-radius: 8px;
+                color: #cbd5e1;
+                font-size: 12px;
+                font-weight: 600;
+                padding: 0 12px;
+            }
+            QPushButton:hover {
+                border-color: #38bdf8;
+                color: #ffffff;
+            }
+        """)
+        self.tts_warmup_btn.clicked.connect(self._warmup_xtts_cache)
+        tts_wav_row.addWidget(self.tts_warmup_btn)
+        card_layout.addLayout(tts_wav_row)
+
         tts_spd_row = QHBoxLayout()
         tts_spd_lbl = QLabel("Скорость речи XTTS:")
         tts_spd_lbl.setFixedWidth(150)
@@ -1200,7 +1272,216 @@ class SettingsMainView(QWidget):
         tts_spd_row.addWidget(self.tts_speed_val_lbl)
         card_layout.addLayout(tts_spd_row)
 
+        # Строка 3.6: Движок распознавания речи (STT: Оффлайн Faster-Whisper / Google / Vosk)
+        stt_row = QHBoxLayout()
+        stt_row.setSpacing(10)
+        stt_lbl = QLabel("Распознавание (STT):")
+        stt_lbl.setFixedWidth(150)
+        stt_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+        stt_row.addWidget(stt_lbl)
+
+        self.stt_engine_combo = QComboBox()
+        self.stt_engine_combo.setObjectName("SttEngineCombo")
+        self.stt_engine_combo.setFixedHeight(36)
+        self.stt_engine_combo.setStyleSheet(combo_style)
+        self.stt_engine_combo.addItem("Авто (Google N-best -> Whisper оффлайн)", "auto")
+        self.stt_engine_combo.addItem("Faster-Whisper (100% Оффлайн)", "faster_whisper")
+        self.stt_engine_combo.addItem("Google Speech API (Онлайн)", "google")
+        self.stt_engine_combo.addItem("Vosk (Оффлайн — нужна модель в models/)", "vosk")
+        stt_row.addWidget(self.stt_engine_combo, 2)
+
+        self.stt_whisper_combo = QComboBox()
+        self.stt_whisper_combo.setObjectName("SttWhisperCombo")
+        self.stt_whisper_combo.setFixedHeight(36)
+        self.stt_whisper_combo.setStyleSheet(combo_style)
+        self.stt_whisper_combo.addItem("Whisper: tiny (сверхбыстрый)", "tiny")
+        self.stt_whisper_combo.addItem("Whisper: base (баланс)", "base")
+        self.stt_whisper_combo.addItem("Whisper: small (точный)", "small")
+        self.stt_whisper_combo.addItem("Whisper: medium (GPU)", "medium")
+        stt_row.addWidget(self.stt_whisper_combo, 1)
+        card_layout.addLayout(stt_row)
+
         return card
+
+    def _populate_custom_voice_wavs(self, selected_path: str = ""):
+        if not hasattr(self, "tts_custom_wav_combo"):
+            return
+        self.tts_custom_wav_combo.clear()
+        self.tts_custom_wav_combo.addItem("По умолчанию (Ноира / спикер XTTS)", "")
+        seen = set()
+        voices_info = list_available_voices()
+        wav_entries = voices_info.get("custom_wavs", []) if isinstance(voices_info, dict) else []
+        for item in wav_entries:
+            p = str(item.get("path") or "").strip()
+            lbl = str(item.get("name") or Path(p).name)
+            if p and p not in seen:
+                seen.add(p)
+                self.tts_custom_wav_combo.addItem(f"🎙️ {lbl}", p)
+        sel = (selected_path or "").strip()
+        if sel and sel not in seen:
+            self.tts_custom_wav_combo.addItem(f"🎙️ Свой файл: {Path(sel).name}", sel)
+        idx = self.tts_custom_wav_combo.findData(sel)
+        self.tts_custom_wav_combo.setCurrentIndex(idx if idx >= 0 else 0)
+
+    def _browse_custom_voice_wav(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Выберите образец голоса (.wav, 6–20 сек)",
+            str(Path.home()),
+            "WAV Audio (*.wav);;Все файлы (*.*)",
+        )
+        if path:
+            self._populate_custom_voice_wavs(path)
+
+    def _warmup_xtts_cache(self):
+        import threading
+        settings_ov = dict(self.settings_mgr.get_tts_settings())
+        wav_sel = str(self.tts_custom_wav_combo.currentData() or "").strip()
+        if wav_sel:
+            settings_ov["tts_custom_wav_path"] = wav_sel
+
+        def _bg():
+            warmed = global_xtts_client.warmup_common_phrases(settings_override=settings_ov)
+            msg = f"Прогрето новых фраз в кэше: {warmed}"
+            emit_event("noira", "SUCCESS" if warmed > 0 else "INFO", "VoiceTTS", msg)
+            QTimer.singleShot(
+                0,
+                lambda: self.toast_requested.emit("Кэш фраз XTTS", msg, SVG_CHECK if warmed > 0 else SVG_INFO),
+            )
+
+        threading.Thread(target=_bg, daemon=True, name="XTTSWarmupPhrases").start()
+        self.toast_requested.emit("Прогрев кэша", "Генерация быстрых ответов запущена в фоне...", SVG_INFO)
+
+    def _build_v21_automation_card(self) -> QFrame:
+        """Карточка настроек v2.1: буфер откатов FFmpeg, пороги алертов и Доктор системы."""
+        card = self._build_card_frame()
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(12)
+
+        hdr = QLabel("3.5 Автоматизация v2.1: Клипы-откаты, Алерты ПК и Доктор системы")
+        hdr.setStyleSheet("color: #ffffff; font-size: 14px; font-weight: 700; background: transparent;")
+        card_layout.addWidget(hdr)
+
+        self.clips_buffer_cb = QCheckBox("Фоновый кольцевой буфер откатов экрана (FFmpeg Replay Clips, «сохрани клип»)")
+        self.clips_buffer_cb.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600;")
+        card_layout.addWidget(self.clips_buffer_cb)
+
+        self.alerts_enabled_cb = QCheckBox("Проактивный монитор температуры и свободного места (алерты при перегреве)")
+        self.alerts_enabled_cb.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600;")
+        card_layout.addWidget(self.alerts_enabled_cb)
+
+        thr_row = QHBoxLayout()
+        thr_row.setSpacing(12)
+
+        spin_css = """
+            QSpinBox {
+                background-color: #131422;
+                border: 1px solid #262944;
+                border-radius: 6px;
+                padding: 4px 8px;
+                color: #f1f5f9;
+                font-size: 12px;
+                font-weight: 600;
+            }
+        """
+
+        cpu_lbl = QLabel("Порог CPU °C:")
+        cpu_lbl.setStyleSheet("color: #94a3b8; font-size: 12px; background: transparent;")
+        self.alert_cpu_spin = QSpinBox()
+        self.alert_cpu_spin.setRange(60, 105)
+        self.alert_cpu_spin.setValue(85)
+        self.alert_cpu_spin.setStyleSheet(spin_css)
+        thr_row.addWidget(cpu_lbl)
+        thr_row.addWidget(self.alert_cpu_spin)
+
+        gpu_lbl = QLabel("Порог GPU °C:")
+        gpu_lbl.setStyleSheet("color: #94a3b8; font-size: 12px; background: transparent;")
+        self.alert_gpu_spin = QSpinBox()
+        self.alert_gpu_spin.setRange(60, 105)
+        self.alert_gpu_spin.setValue(85)
+        self.alert_gpu_spin.setStyleSheet(spin_css)
+        thr_row.addWidget(gpu_lbl)
+        thr_row.addWidget(self.alert_gpu_spin)
+
+        disk_lbl = QLabel("Мин. диск C: (ГБ):")
+        disk_lbl.setStyleSheet("color: #94a3b8; font-size: 12px; background: transparent;")
+        self.alert_disk_spin = QSpinBox()
+        self.alert_disk_spin.setRange(2, 100)
+        self.alert_disk_spin.setValue(10)
+        self.alert_disk_spin.setStyleSheet(spin_css)
+        thr_row.addWidget(disk_lbl)
+        thr_row.addWidget(self.alert_disk_spin)
+        thr_row.addStretch()
+        card_layout.addLayout(thr_row)
+
+        diag_row = QHBoxLayout()
+        diag_row.setSpacing(10)
+        btn_css = """
+            QPushButton {
+                background-color: #161622;
+                border: 1px solid #2a2a3e;
+                border-radius: 8px;
+                color: #cbd5e1;
+                font-size: 12px;
+                font-weight: 600;
+                padding: 6px 14px;
+            }
+            QPushButton:hover {
+                border-color: #8b5cf6;
+                color: #ffffff;
+            }
+        """
+        self.doctor_run_btn = QPushButton("🩺 Доктор системы (проверить всё)")
+        self.doctor_run_btn.setCursor(Qt.PointingHandCursor)
+        self.doctor_run_btn.setStyleSheet(btn_css)
+        self.doctor_run_btn.clicked.connect(self._run_system_doctor_ui)
+        diag_row.addWidget(self.doctor_run_btn)
+
+        self.github_update_btn = QPushButton("🔄 Проверить обновления GitHub")
+        self.github_update_btn.setCursor(Qt.PointingHandCursor)
+        self.github_update_btn.setStyleSheet(btn_css)
+        self.github_update_btn.clicked.connect(self._check_github_updates_ui)
+        diag_row.addWidget(self.github_update_btn)
+
+        self.v21_doctor_status_lbl = QLabel("Готов к проверке")
+        self.v21_doctor_status_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
+        self.v21_doctor_status_lbl.setWordWrap(True)
+        diag_row.addWidget(self.v21_doctor_status_lbl, 1)
+        card_layout.addLayout(diag_row)
+
+        return card
+
+    def _run_system_doctor_ui(self):
+        rep = run_system_health_audit(settings_mgr=self.settings_mgr)
+        passed = int(rep.get("passed", 0))
+        total = int(rep.get("total", 0))
+        summary = f"Пройдено проверок: {passed}/{total}"
+        details = "\n".join(
+            f"{'[OK]' if c.get('ok') else '[WARN]'} {c.get('name')}: {c.get('detail')}"
+            for c in rep.get("checks", [])
+        )
+        self.v21_doctor_status_lbl.setText(summary)
+        emit_event("noira", "INFO", "SystemDoctor", summary, details)
+        self.toast_requested.emit("Доктор системы", summary, SVG_CHECK if passed == total else SVG_INFO)
+
+    def _check_github_updates_ui(self):
+        import threading
+        self.v21_doctor_status_lbl.setText("Запрос GitHub Releases...")
+
+        def _bg():
+            res = check_github_latest_release()
+            if res.get("ok"):
+                if res.get("update_available"):
+                    msg = f"Доступно обновление {res.get('latest_version')} (текущая {res.get('current_version')})"
+                else:
+                    msg = f"Версия актуальна: {res.get('current_version')} (GitHub: {res.get('latest_version')})"
+            else:
+                msg = f"GitHub недоступен: {res.get('error', 'ошибка сети')}"
+            QTimer.singleShot(0, lambda: self.v21_doctor_status_lbl.setText(msg))
+            QTimer.singleShot(0, lambda: self.toast_requested.emit("Обновления GitHub", msg, SVG_INFO))
+
+        threading.Thread(target=_bg, daemon=True, name="GitHubUpdateCheck").start()
 
     def _update_voice_slider_labels(self):
         self.wake_threshold_val_lbl.setText(f"{self.wake_threshold_slider.value() / 100.0:.2f}")
@@ -1218,8 +1499,8 @@ class SettingsMainView(QWidget):
                 return str(data).strip()
         return txt or NOIRA_MODEL_ID
 
-    def _refresh_voice_capabilities_banner(self):
-        caps = get_voice_capabilities()
+    def _refresh_voice_capabilities_banner(self, check_devices: bool = True):
+        caps = get_voice_capabilities(check_devices=check_devices)
         selected_model = self._selected_wake_model()
         noira_mode = is_noira_wake_model(selected_model)
         tts_cfg = resolve_xtts_config(self.settings_mgr.get_tts_settings())
@@ -1310,7 +1591,7 @@ class SettingsMainView(QWidget):
     # =========================================================================
     # Логика загрузки и обновления значений
     # =========================================================================
-    def _load_values(self):
+    def _load_values(self, skip_device_scan: bool = False):
         """Загружает текущие параметры из config_manager и SettingsManager."""
         cfg = self.config_mgr.config
 
@@ -1374,9 +1655,37 @@ class SettingsMainView(QWidget):
         self.tts_speed_slider.setValue(
             max(50, min(200, int(round(float(tts_cfg.get("tts_speed", 1.0)) * 100))))
         )
+        self._populate_custom_voice_wavs(str(tts_cfg.get("tts_custom_wav_path") or ""))
+
+        stt_cfg = self.settings_mgr.get_stt_settings()
+        stt_eng_idx = self.stt_engine_combo.findData(str(stt_cfg.get("stt_engine") or "auto"))
+        self.stt_engine_combo.setCurrentIndex(stt_eng_idx if stt_eng_idx >= 0 else 0)
+        stt_w_idx = self.stt_whisper_combo.findData(str(stt_cfg.get("stt_whisper_model") or "base"))
+        self.stt_whisper_combo.setCurrentIndex(stt_w_idx if stt_w_idx >= 0 else 1)
+
+        v21_cfg = self.settings_mgr.get_v21_automation_settings()
+        self.clips_buffer_cb.setChecked(bool(v21_cfg.get("clips_buffer_enabled", False)))
+        self.alerts_enabled_cb.setChecked(bool(v21_cfg.get("alerts_enabled", True)))
+        self.alert_cpu_spin.setValue(int(v21_cfg.get("alert_cpu_temp_c", 85)))
+        self.alert_gpu_spin.setValue(int(v21_cfg.get("alert_gpu_temp_c", 85)))
+        self.alert_disk_spin.setValue(int(v21_cfg.get("alert_disk_free_gb", 10)))
 
         self._update_voice_slider_labels()
-        self._refresh_voice_devices(selected_index=voice_cfg.get("input_device_index"))
+        saved_mic_idx = voice_cfg.get("input_device_index")
+        if skip_device_scan:
+            self.voice_mic_combo.blockSignals(True)
+            self.voice_mic_combo.clear()
+            self.voice_mic_combo.addItem("По умолчанию (Системный микрофон)", None)
+            if saved_mic_idx is not None:
+                self.voice_mic_combo.addItem(f"[{saved_mic_idx}] Сохранённый микрофон", int(saved_mic_idx))
+                pos = self.voice_mic_combo.findData(int(saved_mic_idx))
+                if pos >= 0:
+                    self.voice_mic_combo.setCurrentIndex(pos)
+            self.voice_mic_combo.blockSignals(False)
+            self._refresh_voice_capabilities_banner(check_devices=False)
+            QTimer.singleShot(450, lambda idx=saved_mic_idx: self._refresh_voice_devices(selected_index=idx))
+        else:
+            self._refresh_voice_devices(selected_index=saved_mic_idx)
 
     def refresh_view(self):
         """Вызывается при переключении на раздел «Настройки»."""
@@ -1561,19 +1870,34 @@ class SettingsMainView(QWidget):
             input_device_index=mic_idx,
         )
         tts_on = bool(self.tts_enabled_cb.isChecked())
+        custom_wav_path = str(self.tts_custom_wav_combo.currentData() or "").strip()
         ok_tts = self.settings_mgr.update_tts_settings(
             tts_enabled=tts_on,
             tts_engine=str(self.tts_engine_combo.currentData() or "xtts_v2"),
             tts_speaker=self.tts_speaker_combo.currentText().strip() or "Nova Hogarth",
             tts_speed=round(self.tts_speed_slider.value() / 100.0, 2),
             tts_device=str(self.tts_device_combo.currentData() or "auto"),
+            tts_custom_wav_path=custom_wav_path,
+        )
+        ok_stt = self.settings_mgr.update_stt_settings(
+            stt_engine=str(self.stt_engine_combo.currentData() or "auto"),
+            stt_whisper_model=str(self.stt_whisper_combo.currentData() or "base"),
+        )
+        ok_v21 = self.settings_mgr.update_v21_automation_settings(
+            clips_buffer_enabled=bool(self.clips_buffer_cb.isChecked()),
+            alerts_enabled=bool(self.alerts_enabled_cb.isChecked()),
+            alert_cpu_temp_c=int(self.alert_cpu_spin.value()),
+            alert_gpu_temp_c=int(self.alert_gpu_spin.value()),
+            alert_disk_free_gb=int(self.alert_disk_spin.value()),
         )
 
-        if ok_cfg and ok_tg_client and ok_voice and ok_tts:
+        if ok_cfg and ok_tg_client and ok_voice and ok_tts and ok_stt and ok_v21:
             voice_payload = self.settings_mgr.get_voice_settings()
             tts_payload = self.settings_mgr.get_tts_settings()
+            v21_payload = self.settings_mgr.get_v21_automation_settings()
             self.voice_settings_changed.emit(voice_payload)
             self.tts_settings_changed.emit(tts_payload)
+            self.v21_automation_changed.emit(v21_payload)
             emit_event(
                 "noira",
                 "SUCCESS",
@@ -1613,6 +1937,14 @@ class SettingsMainView(QWidget):
         self.tts_device_combo.setCurrentIndex(0)
         self.tts_speaker_combo.setCurrentText("Nova Hogarth")
         self.tts_speed_slider.setValue(100)
+        self._populate_custom_voice_wavs("")
+        self.stt_engine_combo.setCurrentIndex(0)
+        self.stt_whisper_combo.setCurrentIndex(1)
+        self.clips_buffer_cb.setChecked(False)
+        self.alerts_enabled_cb.setChecked(True)
+        self.alert_cpu_spin.setValue(85)
+        self.alert_gpu_spin.setValue(85)
+        self.alert_disk_spin.setValue(10)
         self._refresh_voice_devices(selected_index=None)
         self._update_voice_slider_labels()
         self.save_settings()

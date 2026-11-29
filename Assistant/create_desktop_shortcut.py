@@ -4,7 +4,6 @@ Script to create Desktop shortcuts for AI PC Assistant with custom IM icon.
 
 import os
 import sys
-import shutil
 import ctypes
 from PIL import Image
 import win32com.client
@@ -22,9 +21,14 @@ def main():
     print("Saved unique ICO:", dest_ico)
 
     python_exe = sys.executable
-    pythonw_exe = os.path.join(os.path.dirname(python_exe), "pythonw.exe")
-    if not os.path.exists(pythonw_exe):
-        pythonw_exe = python_exe
+    project_root = Path(__file__).resolve().parent.parent
+    venv_pythonw = project_root / ".venv" / "Scripts" / "pythonw.exe"
+    if venv_pythonw.exists():
+        pythonw_exe = str(venv_pythonw)
+    else:
+        pythonw_exe = os.path.join(os.path.dirname(python_exe), "pythonw.exe")
+        if not os.path.exists(pythonw_exe):
+            pythonw_exe = python_exe
 
     desktop = os.path.join(os.environ.get("USERPROFILE", os.path.expanduser("~")), "Desktop")
     app_script = os.path.join(dest_dir, "app.py")
@@ -40,21 +44,38 @@ def main():
             except Exception:
                 pass
 
-    # Create primary shortcut
+    # Create / refresh primary shortcuts (Desktop, Project Root, Start Menu)
     exe_path = os.path.join(dest_dir, "NoiraLimai.exe")
-    sc_path = os.path.join(desktop, "NoiraLimai.lnk")
-    sc = shell.CreateShortCut(sc_path)
-    if os.path.exists(exe_path):
-        sc.TargetPath = exe_path
-        sc.Arguments = ""
-    else:
-        sc.TargetPath = pythonw_exe
-        sc.Arguments = f'"{app_script}"'
-    sc.WorkingDirectory = dest_dir
-    sc.IconLocation = f"{dest_ico},0"
-    sc.Description = "NoiraLimai — Помощник для ПК v2.0"
-    sc.Save()
-    print("Created shortcut successfully:", sc_path)
+    use_exe = os.path.exists(exe_path)
+    target_path = exe_path if use_exe else pythonw_exe
+    target_args = "" if use_exe else f'"{app_script}"'
+
+    start_menu_dir = os.path.join(
+        os.environ.get("APPDATA", ""),
+        "Microsoft",
+        "Windows",
+        "Start Menu",
+        "Programs",
+    )
+    shortcut_targets = [
+        os.path.join(desktop, "NoiraLimai.lnk"),
+        os.path.join(str(project_root), "NoiraLimai.lnk"),
+    ]
+    if os.path.isdir(start_menu_dir):
+        shortcut_targets.append(os.path.join(start_menu_dir, "NoiraLimai.lnk"))
+
+    for sc_path in shortcut_targets:
+        try:
+            sc = shell.CreateShortCut(sc_path)
+            sc.TargetPath = target_path
+            sc.Arguments = target_args
+            sc.WorkingDirectory = dest_dir
+            sc.IconLocation = f"{dest_ico},0"
+            sc.Description = "NoiraLimai — Помощница для ПК v2.1"
+            sc.Save()
+            print("Created shortcut successfully:", sc_path)
+        except Exception as sc_exc:
+            print(f"Shortcut warning ({sc_path}): {sc_exc}")
 
     # Flush Windows Shell Icon Cache
     try:

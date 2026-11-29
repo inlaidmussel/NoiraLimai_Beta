@@ -288,7 +288,7 @@ class TelegramUserService:
             pass
 
         # Удаляем локальные файлы сессии
-        for loc in SESSION_LOCATIONS:
+        for loc in (get_session_file(),):
             try:
                 if loc.exists():
                     os.remove(loc)

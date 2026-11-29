@@ -19,7 +19,15 @@ import discord
 from discord.ext import commands
 import yt_dlp
 
-from playlist_manager import get_playlist, save_playlist, delete_playlist, list_playlists, _clean_name
+from playlist_manager import (
+    get_playlist,
+    save_playlist,
+    delete_playlist,
+    list_playlists,
+    add_track_to_playlist,
+    parse_external_playlist_tracks,
+    _clean_name,
+)
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
@@ -187,7 +195,7 @@ class MusicQueue:
     def __init__(self):
         self._queue: List[Song] = []
         self.current: Optional[Song] = None
-        self.volume: float = 1.0  # 100% (громкое и четкое воспроизведение по умолчанию)
+        self.volume: float = 0.10  # 10% (комфортная громкость по умолчанию)
         self.loop: bool = False
 
     def add(self, song: Song):
@@ -1051,9 +1059,32 @@ class MusicCog(commands.Cog, name="Музыка"):
         else:
             await ctx.send(f"❌ {msg}")
 
+    @commands.command(name="addtrack", aliases=["liketrack", "вплейлист", "добавитьтрек"], help="Добавить текущий трек в плейлист: !addtrack <название>")
+    async def addtrack_cmd(self, ctx: commands.Context, *, playlist_name: str = "Избранное"):
+        queue = self.get_queue(ctx.guild.id)
+        if not queue.current:
+            await ctx.send("❌ Сейчас ничего не играет — нечего добавлять в плейлист.")
+            return
+        track_label = queue.current.title or queue.current.webpage_url
+        ok, msg = add_track_to_playlist(playlist_name, track_label, author=ctx.author.display_name)
+        await ctx.send(f"{'❤️' if ok else '❌'} {msg}")
+
     async def _start_playback_of_playlist(self, ctx_or_guild: Any, playlist_name: str, target_channel: Optional[Any] = None) -> Tuple[bool, str]:
         name = _clean_name(playlist_name)
-        pl = get_playlist(name)
+        is_url = name.lower().startswith(("http://", "https://")) and (
+            "music.yandex." in name.lower() or "open.spotify.com" in name.lower()
+        )
+        pl: Optional[Dict[str, Any]] = None
+        if is_url:
+            loop = asyncio.get_event_loop()
+            try:
+                ext_title, ext_tracks = await loop.run_in_executor(None, lambda: parse_external_playlist_tracks(name))
+                if ext_tracks:
+                    pl = {"name": ext_title or "Импорт плейлиста", "tracks": ext_tracks}
+            except Exception as exc:
+                logger.warning(f"Ошибка импорта внешнего плейлиста ({name}): {exc}")
+        if pl is None:
+            pl = get_playlist(name)
 
         is_ctx = isinstance(ctx_or_guild, commands.Context)
         ctx = ctx_or_guild if is_ctx else None

@@ -41,6 +41,10 @@ from telegram_user_service import global_tg_service, format_discord_invite
 from telegram_bot_service import global_tg_bot_service
 from integrations_manager import global_integrations_mgr
 from discord_service import global_discord_service
+from custom_commands import global_custom_commands
+from profiles_service import default_profile_effect_kwargs, default_profile_restore_kwargs, global_profiles_mgr
+from clip_recorder import global_clip_recorder
+from system_doctor import check_github_latest_release, run_system_health_audit
 try:
     from memory_cleaner import MemoryOptimizer
 except ImportError:
@@ -102,7 +106,15 @@ class ComputerSettings:
     tts_device: str = "auto"
     tts_xtts_model_dir: str = ""
     tts_xtts_python: str = ""
+    tts_custom_wav_path: str = ""
+    stt_engine: str = "auto"
+    stt_whisper_model: str = "base"
     telegram_client: str = "telegram"
+    clips_buffer_enabled: bool = False
+    alerts_enabled: bool = True
+    alert_cpu_temp_c: int = 90
+    alert_gpu_temp_c: int = 85
+    alert_disk_free_gb: float = 5.0
     last_modified: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -126,7 +138,15 @@ class ComputerSettings:
             "tts_device": str(self.tts_device or "auto"),
             "tts_xtts_model_dir": str(self.tts_xtts_model_dir or ""),
             "tts_xtts_python": str(self.tts_xtts_python or ""),
+            "tts_custom_wav_path": str(self.tts_custom_wav_path or ""),
+            "stt_engine": str(self.stt_engine or "auto"),
+            "stt_whisper_model": str(self.stt_whisper_model or "base"),
             "telegram_client": str(self.telegram_client or "telegram"),
+            "clips_buffer_enabled": bool(self.clips_buffer_enabled),
+            "alerts_enabled": bool(self.alerts_enabled),
+            "alert_cpu_temp_c": max(60, min(115, int(self.alert_cpu_temp_c))),
+            "alert_gpu_temp_c": max(55, min(110, int(self.alert_gpu_temp_c))),
+            "alert_disk_free_gb": round(_clamp_float(self.alert_disk_free_gb, 1.0, 100.0, 5.0), 1),
             "last_modified": self.last_modified
         }
 
@@ -154,6 +174,10 @@ class ComputerSettings:
         tts_eng = raw_eng if raw_eng in {"xtts_v2", "edge_tts", "sapi"} else "xtts_v2"
         raw_tg_client = str(data.get("telegram_client", "telegram") or "telegram").strip().lower()
         tg_client = raw_tg_client if raw_tg_client in {"telegram", "ayugram", "auto"} else "telegram"
+        raw_stt = str(data.get("stt_engine", "auto") or "auto").strip().lower()
+        stt_eng = raw_stt if raw_stt in {"auto", "faster_whisper", "google", "vosk"} else "auto"
+        raw_wm = str(data.get("stt_whisper_model", "base") or "base").strip().lower()
+        wm = raw_wm if raw_wm in {"tiny", "base", "small", "medium"} else "base"
 
         return cls(
             computer_name=data.get("computer_name", socket.gethostname().upper() if socket.gethostname() else "PC-ASSISTANT"),
@@ -175,7 +199,15 @@ class ComputerSettings:
             tts_device=tts_dev,
             tts_xtts_model_dir=str(data.get("tts_xtts_model_dir", "") or "").strip(),
             tts_xtts_python=str(data.get("tts_xtts_python", "") or "").strip(),
+            tts_custom_wav_path=str(data.get("tts_custom_wav_path", "") or "").strip(),
+            stt_engine=stt_eng,
+            stt_whisper_model=wm,
             telegram_client=tg_client,
+            clips_buffer_enabled=bool(data.get("clips_buffer_enabled", False)),
+            alerts_enabled=bool(data.get("alerts_enabled", True)),
+            alert_cpu_temp_c=max(60, min(115, int(data.get("alert_cpu_temp_c", 90) or 90))),
+            alert_gpu_temp_c=max(55, min(110, int(data.get("alert_gpu_temp_c", 85) or 85))),
+            alert_disk_free_gb=round(_clamp_float(data.get("alert_disk_free_gb", 5.0), 1.0, 100.0, 5.0), 1),
             last_modified=data.get("last_modified", "")
         )
 
@@ -347,6 +379,7 @@ class SettingsManager:
             "tts_device": str(self._settings.tts_device or "auto"),
             "tts_xtts_model_dir": str(self._settings.tts_xtts_model_dir or ""),
             "tts_xtts_python": str(self._settings.tts_xtts_python or ""),
+            "tts_custom_wav_path": str(getattr(self._settings, "tts_custom_wav_path", "") or ""),
         }
 
     def update_tts_settings(
@@ -360,6 +393,7 @@ class SettingsManager:
         tts_device: Optional[str] = None,
         tts_xtts_model_dir: Optional[str] = None,
         tts_xtts_python: Optional[str] = None,
+        tts_custom_wav_path: Optional[str] = None,
     ) -> bool:
         self._settings = self._load()
         if tts_enabled is not None:
@@ -380,6 +414,61 @@ class SettingsManager:
             self._settings.tts_xtts_model_dir = str(tts_xtts_model_dir).strip()
         if tts_xtts_python is not None:
             self._settings.tts_xtts_python = str(tts_xtts_python).strip()
+        if tts_custom_wav_path is not None:
+            self._settings.tts_custom_wav_path = str(tts_custom_wav_path).strip()
+        self._save(self._settings)
+        return True
+
+    def get_stt_settings(self, reload_from_disk: bool = False) -> Dict[str, Any]:
+        if reload_from_disk:
+            self.reload()
+        return {
+            "stt_engine": str(getattr(self._settings, "stt_engine", "auto") or "auto"),
+            "stt_whisper_model": str(getattr(self._settings, "stt_whisper_model", "base") or "base"),
+        }
+
+    def update_stt_settings(self, *, stt_engine: Optional[str] = None, stt_whisper_model: Optional[str] = None) -> bool:
+        self._settings = self._load()
+        if stt_engine is not None:
+            eng = str(stt_engine).strip().lower()
+            self._settings.stt_engine = eng if eng in {"auto", "faster_whisper", "google", "vosk"} else "auto"
+        if stt_whisper_model is not None:
+            wm = str(stt_whisper_model).strip().lower()
+            self._settings.stt_whisper_model = wm if wm in {"tiny", "base", "small", "medium"} else "base"
+        self._save(self._settings)
+        return True
+
+    def get_v21_automation_settings(self, reload_from_disk: bool = False) -> Dict[str, Any]:
+        if reload_from_disk:
+            self.reload()
+        return {
+            "clips_buffer_enabled": bool(getattr(self._settings, "clips_buffer_enabled", False)),
+            "alerts_enabled": bool(getattr(self._settings, "alerts_enabled", True)),
+            "alert_cpu_temp_c": int(getattr(self._settings, "alert_cpu_temp_c", 90) or 90),
+            "alert_gpu_temp_c": int(getattr(self._settings, "alert_gpu_temp_c", 85) or 85),
+            "alert_disk_free_gb": float(getattr(self._settings, "alert_disk_free_gb", 5.0) or 5.0),
+        }
+
+    def update_v21_automation_settings(
+        self,
+        *,
+        clips_buffer_enabled: Optional[bool] = None,
+        alerts_enabled: Optional[bool] = None,
+        alert_cpu_temp_c: Optional[int] = None,
+        alert_gpu_temp_c: Optional[int] = None,
+        alert_disk_free_gb: Optional[float] = None,
+    ) -> bool:
+        self._settings = self._load()
+        if clips_buffer_enabled is not None:
+            self._settings.clips_buffer_enabled = bool(clips_buffer_enabled)
+        if alerts_enabled is not None:
+            self._settings.alerts_enabled = bool(alerts_enabled)
+        if alert_cpu_temp_c is not None:
+            self._settings.alert_cpu_temp_c = max(60, min(115, int(alert_cpu_temp_c)))
+        if alert_gpu_temp_c is not None:
+            self._settings.alert_gpu_temp_c = max(55, min(110, int(alert_gpu_temp_c)))
+        if alert_disk_free_gb is not None:
+            self._settings.alert_disk_free_gb = round(_clamp_float(alert_disk_free_gb, 1.0, 100.0, 5.0), 1)
         self._save(self._settings)
         return True
 
@@ -1464,7 +1553,7 @@ class AssistantAICore:
         if cmd_target:
             m_pl = re.match(r'^(?:playlist|pl|плейлист|пл)\s+(.+)$', cmd_target, re.IGNORECASE)
         if not m_pl:
-            m_pl = re.match(r'^(?:(?:включи|поставь|запусти)\s+(?:плейлист)\s+(.+?)(?:\s+в\s+(?:дс|дискорде|discord|войсе|voice))?|(?:дискорд|discord|дс)\s+(?:плейлист|pl)\s+(.+)|(?:!|/)(?:playlist|pl)\s+(.+))$', q_trim, flags=re.IGNORECASE)
+            m_pl = re.match(r'^(?:(?:включи|поставь|запусти|импортируй|загрузи)\s+(?:плейлист)\s+(.+?)(?:\s+в\s+(?:дс|дискорде|discord|войсе|voice))?|(?:дискорд|discord|дс)\s+(?:плейлист|pl)\s+(.+)|(?:!|/)(?:playlist|pl)\s+(.+))$', q_trim, flags=re.IGNORECASE)
         if m_pl:
             pl_name = (m_pl.group(1) or m_pl.group(2) or m_pl.group(3) or "").strip()
             ok, res_msg = global_discord_service.play_playlist(pl_name)
@@ -1473,6 +1562,29 @@ class AssistantAICore:
                 "intent": "DISCORD_PLAYLIST",
                 "text": f"{icon} **Discord-плейлист «{pl_name}»:**\n\n{res_msg}",
                 "action_result": {"status": "success" if ok else "error", "playlist": pl_name, "message": res_msg}
+            }
+
+        # 2c. Add current track to playlist (!addtrack)
+        m_add_pl = None
+        if cmd_target:
+            m_add_pl = re.match(r'^(?:addtrack|liketrack|вплейлист|добавьтрек)(?:\s+(.+))?$', cmd_target, re.IGNORECASE)
+        if not m_add_pl:
+            m_add_pl = re.match(
+                r'^(?:(?:добавь|сохрани|лайкни)\s+(?:этот\s+|текущий\s+)?(?:трек|песню)(?:\s+в\s+(?:плейлист\s+)?(.+?))?(?:\s+в\s+(?:дс|дискорде|discord))?|(?:!|/)(?:addtrack|liketrack)(?:\s+(.+))?)$',
+                q_trim,
+                flags=re.IGNORECASE,
+            )
+        if m_add_pl or any(k in l_trim for k in ("добавь трек в избранное", "добавь в избранное в дс", "сохрани трек в плейлист")):
+            pl_target = ""
+            if m_add_pl:
+                pl_target = (m_add_pl.group(1) or (m_add_pl.group(2) if m_add_pl.lastindex and m_add_pl.lastindex >= 2 else "") or "").strip()
+            pl_target = pl_target or "Избранное"
+            ok, res_msg = global_discord_service.add_track_to_playlist(pl_target)
+            icon = "⭐" if ok else "⚠️"
+            return {
+                "intent": "DISCORD_ADD_TO_PLAYLIST",
+                "text": f"{icon} **Добавление трека в плейлист «{pl_target}»:**\n\n{res_msg}",
+                "action_result": {"status": "success" if ok else "error", "playlist": pl_target, "message": res_msg},
             }
 
         # 3. Discord Music Controls (Remove track from queue, Pause, Resume, Skip, Stop, Volume)
@@ -1495,24 +1607,41 @@ class AssistantAICore:
                 "action_result": {"status": "success" if ok else "error", "index": idx, "message": res_msg}
             }
 
-        # 3b. Volume (абсолютная и относительная погромче/потише):
+        # 3b. Volume (абсолютная и относительная погромче/потише, включая числа прописью и падеж «дискорда»):
+        _spoken_vol_map = {
+            "ноль": 0, "один": 1, "единицу": 1, "одна": 1, "два": 2, "три": 3, "четыре": 4,
+            "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10,
+            "пятнадцать": 15, "двадцать": 20, "двадцать пять": 25, "тридцать": 30,
+            "сорок": 40, "пятьдесят": 50, "шестьдесят": 60, "семьдесят": 70,
+            "восемьдесят": 80, "девяносто": 90, "сто": 100,
+        }
+
+        def _parse_vol_token(tok: str) -> Optional[int]:
+            t = (tok or "").strip().lower().rstrip("%")
+            if t.isdigit():
+                return int(t)
+            return _spoken_vol_map.get(t)
+
         m_vol = None
+        vol_val: Optional[int] = None
         if cmd_target:
-            m_vol = re.match(r'^(?:vol|volume|громкость|звук)\s+(\d+)\%?$', cmd_target, re.IGNORECASE)
+            m_vol = re.match(r'^(?:vol|volume|громкость|звук)\s+(.+)$', cmd_target, re.IGNORECASE)
         if not m_vol:
             m_vol = re.match(
-                r'^(?:(?:сделай\s+)?(?:громкость|звук)\s+(?:в|на)?\s*(?:дс|дискорд|дискорде|discord|войс[е]?|voice)|(?:дискорд|discord|дс|войс[е]?|voice)\s+(?:громкость|звук)|(?:!|/)(?:volume|vol))\s+(?:на\s+)?(\d+)\%?$',
+                r'^(?:(?:сделай|поставь|установи|выставь)\s+)?(?:(?:громкость|звук)\s+(?:в|на|для)?\s*(?:дс|дискорд[аеу]?|discord|войс[аеу]?|voice)|(?:дискорд[аеу]?|discord|дс|войс[аеу]?|voice)\s+(?:громкость|звук)|(?:!|/)(?:volume|vol))\s+(?:на\s+)?(.+?)\s*%?$',
                 q_trim,
                 flags=re.IGNORECASE,
             )
         if not m_vol:
             m_vol = re.match(
-                r'^(?:(?:сделай|поставь|установи|выставь)\s+)?(?:громкость|звук)\s+(?:музык[иеу]|трека|плеера)(?:\s+(?:в|на)\s*(?:дс|дискорд[е]?|discord|войс[е]?|voice))?\s+(?:на\s+)?(\d+)\s*%?$',
+                r'^(?:(?:сделай|поставь|установи|выставь)\s+)?(?:громкость|звук)\s+(?:музык[иеу]|трека|плеера)(?:\s+(?:в|на)\s*(?:дс|дискорд[аеу]?|discord|войс[аеу]?|voice))?\s+(?:на\s+)?(.+?)\s*%?$',
                 q_trim,
                 flags=re.IGNORECASE,
             )
         if m_vol:
-            val = max(1, min(100, int(m_vol.group(1))))
+            vol_val = _parse_vol_token(m_vol.group(1))
+        if vol_val is not None:
+            val = max(1, min(100, int(vol_val)))
             ok, res_msg = global_discord_service.set_volume(val)
             return {
                 "intent": "DISCORD_VOLUME",
@@ -1890,6 +2019,45 @@ class AssistantAICore:
         "WEATHER": [
             "Запрос актуальной температуры, осадков/облачности и скорости ветра через Open-Meteo.",
         ],
+        "DISCORD_ADD_TO_PLAYLIST": [
+            "Чтение текущего трека из плеера Discord через мост команд.",
+            "Сохранение ссылки/названия трека в локальный плейлист `playlists.json`.",
+        ],
+        "CUSTOM_COMMAND": [
+            "Сопоставление запроса со списком пользовательских макросов (`custom_commands.json`).",
+            "Выполнение настроенного действия (приложение, URL, сценарий, ответ или встроенная команда).",
+        ],
+        "PROFILE_ACTIVATE": [
+            "Поиск контекстного профиля ПК (`gaming`, `night`, `work`) в `AutoProfileManager`.",
+            "Применение правил профиля (громкость браузеров, режим TTS, сценарий).",
+        ],
+        "PROFILE_DEACTIVATE": [
+            "Сброс активного контекстного профиля и возврат стандартных параметров.",
+        ],
+        "PROFILE_LIST": [
+            "Чтение конфигурации контекстных авто-профилей ПК и текущего статуса.",
+        ],
+        "CLIP_SAVE": [
+            "Фиксация кольцевого буфера видеозаписи экрана (FFmpeg Replay Recorder).",
+            "Сохранение MP4-отката в каталог `Videos/NoiraLimai Clips`.",
+        ],
+        "CLIP_BUFFER": [
+            "Управление фоновым кольцевым буфером видеозахвата экрана (FFmpeg).",
+        ],
+        "SMART_CLICK": [
+            "Захват экрана и поиск целевого элемента через UIA / WinOCR / Gemini Vision.",
+            "Наведение курсора и выполнение клика по найденным координатам.",
+        ],
+        "SCREEN_INTERACT": [
+            "Разбор целевого элемента и типа клика (одиночный, двойной или правой кнопкой мыши).",
+            "Поиск элемента на экране (UIA / WinOCR / Vision) без окна чата NoiraLimai и выполнение клика.",
+        ],
+        "SYSTEM_DOCTOR": [
+            "Проверка окружения: FFmpeg, Silero VAD, Faster-Whisper, XTTS-v2, Gemini API и боты.",
+        ],
+        "GITHUB_UPDATE_CHECK": [
+            "Запрос последнего релиза на GitHub API и сравнение версии с установленной сборкой.",
+        ],
     }
 
     @staticmethod
@@ -2116,7 +2284,42 @@ class AssistantAICore:
             "CREATE_FOLDER": "Папка создана на рабочем столе.",
             "CREATE_FILE": "Файл создан на рабочем столе.",
             "TODO_CREATE": "Напоминание добавлено.",
+            "DISCORD_ADD_TO_PLAYLIST": "Трек добавлен в плейлист.",
+            "PROFILE_DEACTIVATE": "Контекстный профиль отключён.",
         }
+        if intent == "CLIP_SAVE":
+            return "Клип сохранён." if ar.get("status") == "success" else "Не удалось сохранить клип."
+        if intent == "CLIP_BUFFER":
+            return str(ar.get("voice_msg") or "Состояние буфера клипов обновлено.")
+        if intent == "PROFILE_ACTIVATE":
+            return str(ar.get("message") or "Профиль активирован.")
+        if intent == "SYSTEM_DOCTOR":
+            return f"Диагностика завершена: {ar.get('passed', 0)} из {ar.get('total', 0)} модулей в норме."
+        if intent == "GITHUB_UPDATE_CHECK":
+            return str(ar.get("summary") or "Проверка обновлений завершена.")
+        if intent == "SMART_CLICK":
+            if ar.get("status") == "success":
+                ctype = str(ar.get("click_type") or "")
+                tgt = str(ar.get("target") or "элемент").strip()
+                if ctype == "right":
+                    return f"Нажала правой кнопкой мыши на {tgt}."
+                if ctype == "double":
+                    return f"Нажала два раза на {tgt}."
+                return "Нажала на элемент."
+            return "Не нашла элемент на экране."
+        if intent == "SCREEN_INTERACT":
+            if ar.get("file"):
+                return f"Открыла файл {ar.get('file')}."
+            if ar.get("status") == "success":
+                elem = str(ar.get("element_name") or ar.get("target") or "элемент").strip()
+                ctype = str(ar.get("click_type") or "")
+                if ctype == "right":
+                    return f"Нажала правой кнопкой мыши на {elem}."
+                if ctype == "double":
+                    return f"Нажала два раза на {elem}."
+                return f"Нажала на {elem}."
+            tgt = str(ar.get("target") or "элемент").strip()
+            return f"Не нашла {tgt} на экране."
         if intent in fixed_short:
             return fixed_short[intent]
 
@@ -2227,12 +2430,326 @@ class AssistantAICore:
                 pass
         return adapted
 
+    def _execute_custom_command(
+        self,
+        matched_cmd,
+        gemini_api_key: Optional[str] = None,
+        on_chunk: Optional[Callable[[str], None]] = None,
+        input_mode: str = "text",
+    ) -> Dict[str, Any]:
+        """Исполняет пользовательский голосовой/текстовый макрос из custom_commands.json."""
+        a_type = (matched_cmd.action_type or "").strip()
+        target_val = (matched_cmd.target or matched_cmd.value or "").strip()
+
+        if a_type == "open_url":
+            target_url = target_val.split()[0].strip(" \"'()[]{}<>,;.") if target_val else ""
+            if target_url and not target_url.startswith(("http://", "https://")):
+                target_url = "https://" + target_url
+            if not target_url:
+                return {
+                    "intent": "CUSTOM_COMMAND",
+                    "text": f"⚠️ Для команды **«{matched_cmd.name}»** не задан URL.",
+                    "action_result": {"status": "error", "command_id": matched_cmd.id},
+                }
+            try:
+                webbrowser.open(target_url)
+            except Exception:
+                open_with_os(target_url)
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": f"⚡ **Команда «{matched_cmd.name}»:** открываю `{target_url}`.",
+                "action_result": {"status": "success", "command_id": matched_cmd.id, "url": target_url},
+            }
+
+        if a_type == "open_app":
+            ok, msg = self.app_controller.launch(target_val)
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": f"⚡ **Команда «{matched_cmd.name}»:**\n\n{msg}",
+                "action_result": {"status": "success" if ok else "error", "command_id": matched_cmd.id, "target": target_val},
+            }
+
+        if a_type == "close_app":
+            ok, msg = self.app_controller.close(target_val)
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": f"⚡ **Команда «{matched_cmd.name}»:**\n\n{msg}",
+                "action_result": {"status": "success" if ok else "error", "command_id": matched_cmd.id, "target": target_val},
+            }
+
+        if a_type == "scenario":
+            sc = self.scenario_manager.find_scenario(target_val)
+            if not sc:
+                return {
+                    "intent": "CUSTOM_COMMAND",
+                    "text": f"⚠️ Сценарий `{target_val}` для команды **«{matched_cmd.name}»** не найден.",
+                    "action_result": {"status": "error", "command_id": matched_cmd.id, "scenario": target_val},
+                }
+            all_ok, step_res = self.scenario_manager.execute_scenario(sc)
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": f"⚡ **Сценарий по команде «{matched_cmd.name}» ({sc.name}):**\n\n" + "\n".join(step_res),
+                "action_result": {"status": "success" if all_ok else "partial", "command_id": matched_cmd.id, "scenario": sc.name},
+            }
+
+        if a_type == "hotkey":
+            keys = [k.strip() for k in re.split(r"[+\s]+", target_val) if k.strip()]
+            ok, hk_msg = (False, "Не задана комбинация клавиш")
+            if keys:
+                try:
+                    import pyautogui
+                    pyautogui.hotkey(*keys)
+                    ok, hk_msg = True, f"Нажаты клавиши `{' + '.join(keys)}`"
+                except Exception as exc:
+                    ok, hk_msg = False, str(exc)
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": f"⌨️ **Команда «{matched_cmd.name}»:** {hk_msg}",
+                "action_result": {"status": "success" if ok else "error", "command_id": matched_cmd.id},
+            }
+
+        if a_type == "discord_play":
+            ok, msg = global_discord_service.play_music(target_val)
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": f"🎵 **Discord по команде «{matched_cmd.name}»:**\n\n{msg}",
+                "action_result": {"status": "success" if ok else "error", "command_id": matched_cmd.id},
+            }
+
+        if a_type == "save_clip":
+            try:
+                dur = max(5, min(300, int(float(matched_cmd.value or target_val or 30))))
+            except Exception:
+                dur = 30
+            ok, out_path, msg = global_clip_recorder.save_clip(duration_sec=dur)
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": f"🎬 **Откат по команде «{matched_cmd.name}»:**\n\n{msg}",
+                "action_result": {"status": "success" if ok else "error", "command_id": matched_cmd.id, "path": str(out_path or "")},
+            }
+
+        if a_type == "profile":
+            ok, msg = global_profiles_mgr.activate_manual(
+                target_val,
+                settings_mgr=self.settings_mgr,
+                run_scenario_fn=self._run_profile_scenario_by_name,
+                **default_profile_effect_kwargs(),
+            )
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": f"🎭 **Профиль по команде «{matched_cmd.name}»:** {msg}",
+                "action_result": {"status": "success" if ok else "error", "command_id": matched_cmd.id},
+            }
+
+        if a_type == "text_reply":
+            return {
+                "intent": "CUSTOM_COMMAND",
+                "text": target_val or f"Команда «{matched_cmd.name}» выполнена.",
+                "action_result": {"status": "success", "command_id": matched_cmd.id},
+            }
+
+        if target_val:
+            return self._execute_query_pipeline(
+                target_val,
+                gemini_api_key=gemini_api_key,
+                on_chunk=on_chunk,
+                input_mode=input_mode,
+                _skip_custom=True,
+            )
+
+        return {
+            "intent": "CUSTOM_COMMAND",
+            "text": f"⚠️ В команде **«{matched_cmd.name}»** не указан параметр действия.",
+            "action_result": {"status": "error", "command_id": matched_cmd.id},
+        }
+
+    def _run_profile_scenario_by_name(self, scenario_name: str) -> None:
+        sc = self.scenario_manager.find_scenario(scenario_name)
+        if sc is not None:
+            self.scenario_manager.execute_scenario(sc)
+
+    def _process_v21_innovations_intent(
+        self,
+        query: str,
+        lower: str,
+        gemini_api_key: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Обрабатывает голосовые/текстовые команды для профилей, FFmpeg-клипов, Vision Click и Доктора системы."""
+        q_trim = (query or "").strip()
+        l_trim = (lower or "").strip()
+
+        # 1. Context Auto-Profiles
+        if any(k in l_trim for k in ("список профил", "какие профили", "статус профил")):
+            active_id = global_profiles_mgr.active_profile_id
+            lines = []
+            for p in global_profiles_mgr.profiles:
+                mark = "🟢" if p.id == active_id else ("⚙️ авто" if p.enabled else "⏸️ выкл")
+                procs = ", ".join(p.trigger_processes) if p.trigger_processes else "—"
+                tr = p.trigger_time_range or "—"
+                lines.append(f"• {mark} **{p.name}** (`{p.id}`): процессы `[{procs}]`, время `[{tr}]`")
+            return {
+                "intent": "PROFILE_LIST",
+                "text": "🎭 **Контекстные профили ПК:**\n\n" + "\n".join(lines),
+                "action_result": {"status": "success", "active_profile_id": active_id},
+            }
+
+        if any(k in l_trim for k in ("отключи профиль", "выключи профиль", "сбрось профиль", "обычный режим")):
+            ok, msg = global_profiles_mgr.deactivate_current(
+                settings_mgr=self.settings_mgr,
+                **default_profile_restore_kwargs(),
+            )
+            return {
+                "intent": "PROFILE_DEACTIVATE",
+                "text": f"🎭 {msg}",
+                "action_result": {"status": "success" if ok else "error", "message": msg},
+            }
+
+        prof_target: Optional[str] = None
+        if any(k in l_trim for k in ("игровой режим", "игровой профиль", "gaming profile", "режим гейминга")):
+            prof_target = "gaming"
+        elif any(k in l_trim for k in ("ночной режим", "ночной профиль", "night profile")):
+            prof_target = "night"
+        elif any(k in l_trim for k in ("рабочий режим", "рабочий профиль", "work profile")):
+            prof_target = "work"
+        else:
+            m_prof = re.match(r'^(?:включи|активируй|поставь)\s+профиль\s+(.+)$', q_trim, flags=re.IGNORECASE)
+            if m_prof:
+                prof_name_q = m_prof.group(1).strip().lower()
+                for p in global_profiles_mgr.profiles:
+                    if prof_name_q in (p.id.lower(), p.name.lower()) or prof_name_q in p.name.lower():
+                        prof_target = p.id
+                        break
+
+        if prof_target:
+            ok, msg = global_profiles_mgr.activate_manual(
+                prof_target,
+                settings_mgr=self.settings_mgr,
+                run_scenario_fn=self._run_profile_scenario_by_name,
+                **default_profile_effect_kwargs(),
+            )
+            return {
+                "intent": "PROFILE_ACTIVATE",
+                "text": f"🎭 {msg}",
+                "action_result": {"status": "success" if ok else "error", "message": msg, "profile_id": prof_target},
+            }
+
+        # 2. FFmpeg Replay Clips
+        if any(k in l_trim for k in ("включи буфер клип", "запусти буфер клип", "включи откат", "запусти запись откат")):
+            ok, msg = global_clip_recorder.start_buffer()
+            if ok:
+                self.settings_mgr.update_v21_automation_settings(clips_buffer_enabled=True)
+            return {
+                "intent": "CLIP_BUFFER",
+                "text": f"🎬 **Буфер клипов:** {msg}",
+                "action_result": {
+                    "status": "success" if ok else "error",
+                    "voice_msg": "Кольцевой буфер клипов запущен." if ok else msg,
+                },
+            }
+
+        if any(k in l_trim for k in ("выключи буфер клип", "останови буфер клип", "отключи откат")):
+            global_clip_recorder.stop_buffer()
+            self.settings_mgr.update_v21_automation_settings(clips_buffer_enabled=False)
+            return {
+                "intent": "CLIP_BUFFER",
+                "text": "⏹️ **Буфер клипов остановлен.**",
+                "action_result": {"status": "success", "voice_msg": "Буфер клипов остановлен."},
+            }
+
+        if any(k in l_trim for k in ("сохрани клип", "запиши клип", "сохрани момент", "сделай клип", "сделай откат")):
+            dur = 30
+            m_sec = re.search(r'(\d+)\s*(?:сек|секунд|с\b)', l_trim)
+            if m_sec:
+                dur = max(5, min(300, int(m_sec.group(1))))
+            ok, out_path, msg = global_clip_recorder.save_clip(duration_sec=dur)
+            return {
+                "intent": "CLIP_SAVE",
+                "text": f"🎬 **Откат экрана ({dur} сек):**\n\n{msg}",
+                "action_result": {"status": "success" if ok else "error", "path": str(out_path or ""), "duration_sec": dur},
+            }
+
+        # 3. Smart Vision Clicker
+        m_sc = re.match(
+            r'^(?:умный\s+клик(?:\s+по)?|найди(?:\s+на\s+экране)?\s+и\s+нажми|кликни\s+по\s+тексту)\s+(.+)$',
+            q_trim,
+            flags=re.IGNORECASE,
+        )
+        if m_sc:
+            raw_desc = m_sc.group(1).strip()
+            desc = raw_desc
+            click_type = "single"
+            try:
+                from screen_agent import ScreenAutomationAgent
+                agent = ScreenAutomationAgent()
+                parsed_desc, is_double, is_right = agent.clean_target_query(q_trim)
+                desc = parsed_desc or raw_desc
+                effective_double = bool(is_double and not is_right)
+                clicks_cnt = 2 if effective_double else 1
+                click_type = "right" if is_right else ("double" if effective_double else "single")
+                smart_kwargs: Dict[str, Any] = {
+                    "clicks": clicks_cnt,
+                    "gemini_api_key": gemini_api_key or "",
+                }
+                if is_right:
+                    smart_kwargs["right"] = True
+                ok, click_msg = agent.smart_click(desc, **smart_kwargs)
+            except Exception as exc:
+                ok, click_msg = False, f"Ошибка Smart Click: {exc}"
+            return {
+                "intent": "SMART_CLICK",
+                "text": f"✨ **Smart Vision Click («{desc}»):**\n\n{click_msg}",
+                "action_result": {
+                    "status": "success" if ok else "error",
+                    "target": desc,
+                    "click_type": click_type,
+                    "message": click_msg,
+                },
+            }
+
+        # 4. System Doctor & GitHub Updates
+        if any(k in l_trim for k in ("доктор систем", "диагностика систем", "проверь здоров", "аудит систем")):
+            rep = run_system_health_audit(settings_mgr=self.settings_mgr)
+            lines = [
+                f"{'✅' if c.get('ok') else '⚠️'} **{c.get('name')}:** {c.get('detail')}"
+                for c in rep.get("checks", [])
+            ]
+            body = (
+                f"🩺 **Доктор системы (v{rep.get('version', '2.1.0')}):** "
+                f"пройдено `{rep.get('passed', 0)}/{rep.get('total', 0)}`\n\n" + "\n".join(lines)
+            )
+            return {
+                "intent": "SYSTEM_DOCTOR",
+                "text": body,
+                "action_result": {"status": "success", "passed": rep.get("passed", 0), "total": rep.get("total", 0), "checks": rep.get("checks", [])},
+            }
+
+        if any(k in l_trim for k in ("проверь обновлен", "обновления на github", "обновления на гитхаб", "есть ли обновлен")):
+            upd = check_github_latest_release()
+            if upd.get("ok"):
+                if upd.get("update_available"):
+                    summary = (
+                        f"Доступна новая версия `{upd.get('latest_version')}` "
+                        f"(установлена `{upd.get('current_version')}`). Релиз: {upd.get('url')}"
+                    )
+                else:
+                    summary = f"У вас актуальная версия `{upd.get('current_version')}` (последний релиз `{upd.get('latest_version')}`)."
+            else:
+                summary = f"Не удалось проверить обновления на GitHub ({upd.get('repo', '')}): {upd.get('error', 'нет сети')}"
+            return {
+                "intent": "GITHUB_UPDATE_CHECK",
+                "text": f"🔄 **Проверка обновлений GitHub:**\n\n{summary}",
+                "action_result": {"status": "success" if upd.get("ok") else "error", "summary": summary, **upd},
+            }
+
+        return None
+
     def _execute_query_pipeline(
         self,
         query: str,
         gemini_api_key: Optional[str] = None,
         on_chunk: Optional[Callable[[str], None]] = None,
         input_mode: str = "text",
+        _skip_custom: bool = False,
     ) -> Dict[str, Any]:
         """Processes user input, detects local system intents, and generates structured response."""
         self._streamed_chunks_emitted = False
@@ -2423,10 +2940,26 @@ class AssistantAICore:
                 }
             }
 
+        # 0.00015 User Custom Commands (Макросы пользователя)
+        if not _skip_custom:
+            matched_custom = global_custom_commands.find_match(query)
+            if matched_custom is not None:
+                return self._execute_custom_command(
+                    matched_custom,
+                    gemini_api_key=gemini_api_key,
+                    on_chunk=on_chunk,
+                    input_mode=input_mode,
+                )
+
         # 0.0002 Discord Bridge Intent (Desktop -> Discord Bot)
         ds_res = self._process_discord_intent(query, lower)
         if ds_res:
             return ds_res
+
+        # 0.0003 Нововведения v2.1 (Профили, FFmpeg Клипы, Smart Click, Доктор системы, GitHub Updates)
+        v21_res = self._process_v21_innovations_intent(query, lower, gemini_api_key=gemini_api_key)
+        if v21_res:
+            return v21_res
 
         # 0.001 Screenshot Intent (Снимок экрана)
         make_screen_triggers = [
@@ -2802,7 +3335,11 @@ class AssistantAICore:
                 }
 
         # 0.005 Minimize All Windows Intent (Свернуть все окна / Рабочий стол)
-        if any(
+        has_explicit_click_cmd = bool(re.search(
+            r'\b(?:кликни|кликнуть|нажми|нажать|щелкни|щелкнуть|тапни|тапнуть|тыкни|тыкнуть|двойной клик|правый клик|правой кнопк|правой клавиш|пкм)\b',
+            lower,
+        ))
+        if not has_explicit_click_cmd and any(
             k in lower
             for k in [
                 "сверни все окна",
@@ -3028,9 +3565,16 @@ class AssistantAICore:
         screen_action_triggers = [
             "кликни", "кликнуть", "нажми", "нажать", "щелкни", "щелкнуть",
             "тапни", "тапнуть", "тыкни", "тыкнуть", "двойной клик",
-            "дважды кликни", "дважды нажми", "правый клик", "правой кнопкой"
+            "двойным кликом", "двойное нажатие", "двойным нажатием",
+            "дважды кликни", "дважды нажми", "дважды щелкни",
+            "дабл клик", "даблклик", "double click",
+            "правый клик", "правым кликом", "правой кнопкой", "правой кнопки",
+            "правой клавишей", "пкм", "right click"
         ]
-        is_screen_click = any(re.search(r'\b' + re.escape(t) + r'\b', lower) for t in screen_action_triggers)
+        is_screen_click = (
+            any(re.search(r'\b' + re.escape(t) + r'\b', lower) for t in screen_action_triggers)
+            or bool(re.search(r'(?<!\w)(?:2|два)\s*раза\s+(?:на|по|кликни|нажми|щелкни)\b', lower))
+        )
         is_screen_explicit = any(k in lower for k in ["на экране", "на мониторе", "на дисплее"]) and any(k in lower for k in ["открой", "открыть", "нажми", "кликни", "найди"])
         is_drive_folder_open = (
             bool(re.search(r'\bоткро[йи]\s+(?:папку\s+)?диск[а-я]*\s+[a-zA-Zа-яА-Я]', lower)) or
@@ -3038,8 +3582,14 @@ class AssistantAICore:
             (bool(re.search(r'\bоткро[йи]\s+папку\s+', lower)))
         )
         is_close_word = any(k in lower for k in ["закрой", "закрыть", "выруби", "убей", "останови", "заверши"])
+        is_close_cmd = is_close_word and not bool(
+            re.match(
+                r'^(?:пожалуйста\s+|плиз\s+)?(?:(?:2|два)\s*раза\s+|дважды\s+|(?:правой|правым)\s+\S+(?:\s+мыш[иью]?)?\s+|пкм\s+)?(?:нажми|кликни|щелкни|тапни|тыкни)\b',
+                lower,
+            )
+        )
 
-        if (is_screen_click or is_screen_explicit or is_drive_folder_open or is_file_open) and not is_close_word and not is_scroll_down and not is_scroll_up and not any(lower.startswith(w) for w in ["напиши ", "передай ", "сообщи ", "ag:", "antigravity:", "аги:"]):
+        if (is_screen_click or is_screen_explicit or is_drive_folder_open or is_file_open) and not is_close_cmd and not is_scroll_down and not is_scroll_up and not any(lower.startswith(w) for w in ["напиши ", "передай ", "сообщи ", "ag:", "antigravity:", "аги:"]):
             try:
                 from screen_agent import global_screen_agent
                 ok, msg, res_data = global_screen_agent.interact_with_screen(query)

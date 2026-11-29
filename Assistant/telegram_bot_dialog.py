@@ -3,6 +3,8 @@ telegram_bot_dialog.py — Диалоговое окно со справочни
 Отображает структурированный каталог всех 30+ системных команд с интерактивным поиском и фильтрацией.
 """
 
+from typing import Optional
+
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QFrame, QScrollArea, QWidget, QSizePolicy

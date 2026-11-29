@@ -17,7 +17,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "allowed_channels": [],
     "authorized_users": [],
     "default_voice_channel_id": "",
-    "default_volume": 60,
+    "default_volume": 10,
     "autostart": False,
     "enabled": False,
     "stream_port": 8095,

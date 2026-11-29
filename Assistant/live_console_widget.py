@@ -211,7 +211,7 @@ class LiveConsolePanel(QWidget):
 
     error_count_changed = Signal(int)
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: Optional[QWidget] = None, defer_initial_poll: bool = False):
         super().__init__(parent)
         self._source_filter = "all"
         self._errors_only = False
@@ -225,11 +225,12 @@ class LiveConsolePanel(QWidget):
         self._last_filter_sig: Optional[Tuple[str, bool, bool, str]] = None
         self._last_error_count = -1
         self._diag_worker: Optional[ConnectionDiagnosticsWorker] = None
+        self._initial_poll_done = not defer_initial_poll
 
         self._bridge = _HubSignalBridge(self)
         self._coalesce_timer = QTimer(self)
         self._coalesce_timer.setSingleShot(True)
-        self._coalesce_timer.setInterval(60)
+        self._coalesce_timer.setInterval(80)
         self._coalesce_timer.timeout.connect(self._sync_from_hub)
         self._bridge.event_arrived.connect(self._schedule_coalesced_refresh)
 
@@ -249,21 +250,35 @@ class LiveConsolePanel(QWidget):
 
         self._build_ui()
 
-        # Периодический опрос внешних лог-файлов ботов и статусов процессов
+        # Периодический опрос внешних лог-файлов ботов и статусов процессов (активен только когда консоль видима)
         self._tail_timer = QTimer(self)
-        self._tail_timer.setInterval(450)
+        self._tail_timer.setInterval(800)
         self._tail_timer.timeout.connect(self._poll_and_refresh)
         self._tail_timer.start()
 
         self._status_timer = QTimer(self)
-        self._status_timer.setInterval(2000)
+        self._status_timer.setInterval(3000)
         self._status_timer.timeout.connect(self._refresh_process_badges)
         self._status_timer.start()
 
-        # Первичная загрузка данных
-        global_event_hub.poll_external_sources(initial_lines=35)
-        self._sync_from_hub(force_rebuild=True)
-        self._refresh_process_badges()
+        if defer_initial_poll:
+            QTimer.singleShot(550, self._deferred_initial_populate)
+        else:
+            # Первичная загрузка данных
+            global_event_hub.poll_external_sources(initial_lines=35)
+            self._sync_from_hub(force_rebuild=True)
+            self._refresh_process_badges()
+
+    def _deferred_initial_populate(self):
+        if self._initial_poll_done:
+            return
+        self._initial_poll_done = True
+        self.refresh_now()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._initial_poll_done = True
+        QTimer.singleShot(20, self.refresh_now)
 
     def closeEvent(self, event):
         global_event_hub.unsubscribe(self._hub_cb)
@@ -689,16 +704,20 @@ class LiveConsolePanel(QWidget):
             self._coalesce_timer.start()
 
     def _poll_and_refresh(self):
+        if not self.isVisible():
+            return
         global_event_hub.poll_external_sources(initial_lines=30)
         self._sync_from_hub()
 
     def refresh_now(self):
         """Принудительное обновление при переходе на вкладку консоли."""
         global_event_hub.poll_external_sources(initial_lines=35)
-        self._refresh_process_badges()
+        self._refresh_process_badges(force=True)
         self._sync_from_hub()
 
-    def _refresh_process_badges(self):
+    def _refresh_process_badges(self, force: bool = False):
+        if not force and not self.isVisible():
+            return
         try:
             rss_mb = psutil.Process().memory_info().rss / (1024 * 1024)
             self.noira_state_lbl.setText(f"✨ NoiraLimai: Активна ({rss_mb:.0f} МБ)")

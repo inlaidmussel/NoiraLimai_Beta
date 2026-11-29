@@ -1,9 +1,11 @@
 """
 Autorun Configuration Script for AI PC Assistant.
-Configures automatic startup via both Windows Startup folder and HKCU Registry Run key.
+Configures automatic startup with Administrator privileges via Windows Task Scheduler
+(/RL HIGHEST), falling back to HKCU Registry Run key if not elevated.
 """
 
 import os
+import subprocess
 import sys
 import winreg
 import ctypes
@@ -32,10 +34,10 @@ def configure_autorun():
 
     results = {}
 
-    # 1. Clean up duplicate Startup folder shortcuts (use Registry Run key as single autorun)
+    # 1. Clean up duplicate Startup folder shortcuts
     appdata = os.environ.get("APPDATA", "")
     startup_dir = os.path.join(appdata, r"Microsoft\Windows\Start Menu\Programs\Startup")
-    for name in ["Помощник для ПК.lnk", "AI PC Assistant.lnk", "AI_PC_Assistant.lnk"]:
+    for name in ["Помощник для ПК.lnk", "AI PC Assistant.lnk", "AI_PC_Assistant.lnk", "NoiraLimai.lnk"]:
         dup_path = os.path.join(startup_dir, name)
         if os.path.exists(dup_path):
             try:
@@ -44,29 +46,81 @@ def configure_autorun():
             except Exception as e:
                 print(f"Could not remove {dup_path}: {e}")
 
-    # 2. Windows Registry HKCU\Software\Microsoft\Windows\CurrentVersion\Run (Single Source of Truth)
+    # 2. Task Scheduler (требуется для автозапуска requireAdministrator .exe на Windows 10)
+    task_name = "NoiraLimai_Assistant"
+    task_ok = False
+    try:
+        proc = subprocess.run(
+            [
+                "schtasks.exe",
+                "/Create",
+                "/TN",
+                task_name,
+                "/TR",
+                target_cmd,
+                "/SC",
+                "ONLOGON",
+                "/RL",
+                "HIGHEST",
+                "/F",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="cp866",
+            errors="replace",
+            shell=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode == 0:
+            task_ok = True
+            results["scheduled_task"] = {
+                "name": task_name,
+                "command": target_cmd,
+                "run_level": "HIGHEST",
+                "status": "OK",
+            }
+            print(f"Scheduled Task registered (HIGHEST): {task_name} -> {target_cmd}")
+        else:
+            results["scheduled_task"] = {
+                "name": task_name,
+                "error": (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip(),
+                "status": "FAILED",
+            }
+    except Exception as e:
+        results["scheduled_task"] = {"error": str(e), "status": "FAILED"}
+
+    # 3. Windows Registry HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+    # Note: Windows blocks requireAdministrator EXEs in Run; keep Run synced only if Task Scheduler wasn't registered.
     reg_key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
     reg_name = "NoiraLimai"
     try:
-        # Clean old reg name
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_key_path, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.DeleteValue(key, "AI_PC_Assistant")
         except Exception:
             pass
 
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_key_path, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.SetValueEx(key, reg_name, 0, winreg.REG_SZ, target_cmd)
-        
-        # Verify read
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_key_path, 0, winreg.KEY_READ) as key:
-            val, _ = winreg.QueryValueEx(key, reg_name)
-            results["registry_run"] = {
-                "key": f"HKCU\\{reg_key_path}\\{reg_name}",
-                "value": val,
-                "status": "OK"
-            }
-        print(f"Registry Run key registered: {val}")
+        if task_ok:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_key_path, 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.DeleteValue(key, reg_name)
+            except FileNotFoundError:
+                pass
+            except Exception:
+                pass
+            results["registry_run"] = {"status": "SUPERSEDED_BY_TASK"}
+        else:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_key_path, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, reg_name, 0, winreg.REG_SZ, target_cmd)
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_key_path, 0, winreg.KEY_READ) as key:
+                val, _ = winreg.QueryValueEx(key, reg_name)
+                results["registry_run"] = {
+                    "key": f"HKCU\\{reg_key_path}\\{reg_name}",
+                    "value": val,
+                    "status": "OK"
+                }
+            print(f"Registry Run key registered: {val}")
     except Exception as e:
         results["registry_run"] = {"error": str(e), "status": "FAILED"}
         print(f"Registry error: {e}")

@@ -88,7 +88,8 @@ class ScenarioBlockDTO:
             "SET_VOLUME": "Управление громкостью",
             "DELAY": "Пауза / Ожидание",
             "HOTKEY": "Эмуляция клавиш / Медиа",
-            "MOUSE_CLICK": "Клик мышью / по кнопке"
+            "MOUSE_CLICK": "Клик мышью / по кнопке",
+            "SMART_CLICK": "Умный клик по экрану (Vision)",
         }
         return labels.get(self.type, self.type)
 
@@ -128,6 +129,8 @@ class ScenarioBlockDTO:
             elif self.target == "current":
                 return "Клик в позиции мыши"
             return f"Клик: {self.target}"
+        elif self.type == "SMART_CLICK":
+            return f"Умный клик: {self.target}" if self.target else "Умный клик (Vision)"
         return self.target or "Действие"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -717,7 +720,6 @@ class ScenarioManager:
                 return False, f"Ожидался формат coords:X,Y, получено: {tgt}"
 
             elif tgt == "current":
-                import ctypes
                 from ctypes import wintypes
                 pt = wintypes.POINT()
                 ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
@@ -734,7 +736,23 @@ class ScenarioManager:
                         return True, f"Клик по координатам ({x}, {y})"
                     except Exception:
                         pass
-                return False, f"Неизвестный параметр клика: {target}"
+                # Умный клик по названию элемента (UIA / WinOCR / Gemini Vision)
+                try:
+                    from screen_agent import ScreenAutomationAgent
+
+                    ok_smart, smart_msg = ScreenAutomationAgent.smart_click(target, clicks=clicks)
+                    return ok_smart, smart_msg
+                except Exception as exc:
+                    return False, f"Не удалось выполнить умный клик «{target}»: {exc}"
+
+        elif b_type == "SMART_CLICK":
+            clicks = int(block.value if block.value is not None and block.value > 0 else 1)
+            try:
+                from screen_agent import ScreenAutomationAgent
+
+                return ScreenAutomationAgent.smart_click(target, clicks=clicks)
+            except Exception as exc:
+                return False, f"Ошибка SMART_CLICK «{target}»: {exc}"
 
         return False, f"Неизвестный тип блока: {b_type}"
 

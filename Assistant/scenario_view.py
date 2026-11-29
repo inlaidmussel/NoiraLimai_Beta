@@ -323,6 +323,7 @@ class BlockItemWidget(QFrame):
         self.type_combo.addItem("⏳ Пауза / Ожидание (DELAY)", "DELAY")
         self.type_combo.addItem("⌨️ Эмуляция клавиш / Медиа (HOTKEY)", "HOTKEY")
         self.type_combo.addItem("🖱️ Клик мышью / по кнопке (MOUSE_CLICK)", "MOUSE_CLICK")
+        self.type_combo.addItem("✨ Умный клик по тексту / Vision (SMART_CLICK)", "SMART_CLICK")
 
         # Устанавливаем текущий тип
         idx = self.type_combo.findData(self.block.type)
@@ -618,13 +619,14 @@ class BlockItemWidget(QFrame):
             coords_edit.setPlaceholderText("X, Y (например: 215, 178)")
             if cur_target.startswith("coords:"):
                 coords_edit.setText(cur_target[7:])
-            coords_edit.setVisible(click_mode_combo.currentIndex() == 1)
+            is_coords = (click_mode_combo.currentData() == "coords")
+            coords_edit.setVisible(is_coords)
             row.addWidget(coords_edit, 2)
 
             pick_btn = QPushButton("📍 Захватить мышь (3 сек)")
             pick_btn.setCursor(Qt.PointingHandCursor)
             pick_btn.setStyleSheet("background-color: #1e293b; color: #38bdf8; border: 1px solid #334155; border-radius: 6px; padding: 6px 10px; font-size: 11px;")
-            pick_btn.setVisible(click_mode_combo.currentIndex() == 1)
+            pick_btn.setVisible(is_coords)
             row.addWidget(pick_btn, 1)
 
             self._pick_sec = 3
@@ -685,6 +687,30 @@ class BlockItemWidget(QFrame):
             clicks_row.addWidget(clicks_spin)
             clicks_row.addStretch()
             self.params_layout.addLayout(clicks_row)
+
+        # 8. SMART_CLICK (Поиск кнопки/текста на экране через UIA / OCR / Gemini Vision)
+        elif b_type == "SMART_CLICK":
+            desc = QLabel("Опишите кнопку или текст на экране (UIA -> WinOCR -> Gemini Vision):")
+            desc.setStyleSheet("color: #94a3b8; font-size: 11px;")
+            self.params_layout.addWidget(desc)
+
+            row = QHBoxLayout()
+            row.setSpacing(10)
+
+            target_edit = QLineEdit()
+            target_edit.setPlaceholderText("Например: Кнопка Принять игру / Скачать / Пропустить заставку")
+            target_edit.setText(self.block.target or "")
+            target_edit.textChanged.connect(self._set_target)
+            row.addWidget(target_edit, 3)
+
+            clicks_spin = QSpinBox()
+            clicks_spin.setRange(1, 2)
+            clicks_spin.setValue(int(self.block.value or 1))
+            clicks_spin.setSuffix(" клик(а)")
+            clicks_spin.valueChanged.connect(lambda val: self._set_value(float(val)))
+            row.addWidget(clicks_spin)
+
+            self.params_layout.addLayout(row)
 
     def _browse_app_file(self):
         file_path, _ = QFileDialog.getOpenFileName(

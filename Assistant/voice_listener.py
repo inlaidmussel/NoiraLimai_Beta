@@ -38,6 +38,35 @@ from shared.wake_phrase import NOIRA_MODEL_ID, is_noira_wake_model
 
 logger = logging.getLogger("VoiceListener")
 
+_TORCH_IMPORT_ATTEMPTED: bool = False
+_TORCH_MODULE: Any = None
+_TORCH_IMPORT_ERROR: str = ""
+
+
+def _safe_import_torch() -> Tuple[Any, str]:
+    """Импортирует torch не более одного раза за жизнь процесса, предотвращая повторный сбой инициализации."""
+    global _TORCH_IMPORT_ATTEMPTED, _TORCH_MODULE, _TORCH_IMPORT_ERROR
+    if _TORCH_IMPORT_ATTEMPTED:
+        return _TORCH_MODULE, _TORCH_IMPORT_ERROR
+
+    _TORCH_IMPORT_ATTEMPTED = True
+    try:
+        import torch
+
+        _TORCH_MODULE = torch
+        _TORCH_IMPORT_ERROR = ""
+    except Exception as exc:
+        _TORCH_MODULE = None
+        err_str = str(exc)
+        low = err_str.lower()
+        if any(tok in low for tok in ("dll", "winerror", "c10", "libiomp", "once per process")):
+            _TORCH_IMPORT_ERROR = (
+                f"{err_str} (проверьте наличие Visual C++ Redistributable x64 и запустите NoiraLimai_Setup.exe)"
+            )
+        else:
+            _TORCH_IMPORT_ERROR = err_str
+    return _TORCH_MODULE, _TORCH_IMPORT_ERROR
+
 SAMPLE_RATE = 16000
 WAKE_CHUNK_SAMPLES = 1280   # 80 мс при 16 kHz
 VAD_CHUNK_SAMPLES = 512     # 32 мс при 16 kHz (требование Silero VAD 16kHz)
@@ -171,8 +200,10 @@ def list_input_devices() -> List[Dict[str, Any]]:
     return result
 
 
-def get_voice_capabilities() -> Dict[str, Any]:
-    """Проверяет доступность библиотек и микрофонов для голосового режима."""
+def get_voice_capabilities(check_devices: bool = True) -> Dict[str, Any]:
+    """Проверяет доступность библиотек и микрофонов для голосового режима (без тяжёлого импорта на GUI-потоке)."""
+    import importlib.util
+
     caps: Dict[str, Any] = {
         "sounddevice": False,
         "numpy": False,
@@ -184,12 +215,25 @@ def get_voice_capabilities() -> Dict[str, Any]:
 
     for mod_name in ("sounddevice", "numpy", "silero_vad", "openwakeword"):
         try:
-            __import__(mod_name)
+            if mod_name in sys.modules:
+                caps[mod_name] = True
+                continue
+            spec = importlib.util.find_spec(mod_name)
+            if spec is None:
+                caps["missing"].append((mod_name, "module not found"))
+                continue
+            if mod_name == "silero_vad":
+                if _TORCH_IMPORT_ERROR:
+                    caps["missing"].append((mod_name, _TORCH_IMPORT_ERROR))
+                    continue
+                if "torch" not in sys.modules and importlib.util.find_spec("torch") is None:
+                    caps["missing"].append((mod_name, "torch not found"))
+                    continue
             caps[mod_name] = True
         except Exception as exc:
             caps["missing"].append((mod_name, str(exc)))
 
-    if caps["sounddevice"]:
+    if check_devices and caps["sounddevice"]:
         mics = list_input_devices()
         caps["microphone_count"] = len(mics)
     return caps
@@ -490,25 +534,31 @@ class VoiceListener(QThread):
         except ImportError as exc:
             return False, f"Отсутствует пакет numpy: {exc}"
 
-        try:
-            import torch
-
-            self._torch = torch
-        except ImportError:
-            self._torch = None
-
-        # 1. Silero VAD (обязателен для детекции начала/конца речи)
-        try:
-            if self._vad_model_factory is not None:
+        if self._vad_model_factory is not None:
+            try:
                 self._vad_model = self._vad_model_factory()
-            else:
+            except Exception as exc:
+                return False, f"Не удалось загрузить модель Silero VAD: {exc}"
+        else:
+            torch_mod, torch_err = _safe_import_torch()
+            self._torch = torch_mod
+            if torch_mod is None:
+                return False, f"Не удалось инициализировать PyTorch для Silero VAD: {torch_err or 'модуль не установлен'}"
+            try:
+                import warnings
                 import silero_vad
 
-                self._vad_model = silero_vad.load_silero_vad(onnx=False)
+                with warnings.catch_warnings():
+                    warnings.filterwarnings(
+                        "ignore",
+                        message=".*torch\\.jit\\.load.*is not supported.*",
+                        category=FutureWarning,
+                    )
+                    self._vad_model = silero_vad.load_silero_vad(onnx=False)
                 if self._torch is not None and hasattr(self._vad_model, "eval"):
                     self._vad_model.eval()
-        except Exception as exc:
-            return False, f"Не удалось загрузить модель Silero VAD: {exc}"
+            except Exception as exc:
+                return False, f"Не удалось загрузить модель Silero VAD: {exc}"
 
         # 2. Встроенный русский режим «Ноира» (Silero VAD ambient wake + STT) или openWakeWord
         if is_noira_wake_model(self.wake_word_model) and self._wake_model_factory is None:

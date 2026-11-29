@@ -24,6 +24,8 @@ Assistant/todo_tasks.json
 Assistant/scenarios.json
 Assistant/gmail_seen_ids.json
 Assistant/app_index.json
+Assistant/custom_commands.json
+Assistant/auto_profiles.json
 
 # 3. Сессии авторизации Telegram (строго конфиденциально!)
 *.session
@@ -65,20 +67,27 @@ __pycache__/
 env/
 venv/
 .venv/
+.venv_tts/
+tts_venv/
 
-# 6.5 Веса моделей ИИ/TTS и кэш синтезированного аудио (XTTS-v2, Silero, Vosk)
+# 6.5 Веса моделей ИИ/TTS, голоса, FFmpeg и кэш синтезированного аудио
 tts_cache/
 Assistant/tts_cache/
 discordbot/tts_cache/
 models/
+voices/
+tools/
 Assistant/models/
 local_tts/
 xtts_v2/
 *.pth
+*.pt
 *.index
 *.safetensors
 discordbot/voice_models/
 tts_models_sandbox/
+installer/payload/
+installer/dist/
 
 # 7. Бинарные сборки и временные файлы PyInstaller / компилятора
 *.exe
