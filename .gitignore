@@ -26,6 +26,7 @@ Assistant/gmail_seen_ids.json
 Assistant/app_index.json
 Assistant/custom_commands.json
 Assistant/auto_profiles.json
+Assistant/local_playlists.json
 
 # 3. Сессии авторизации Telegram (строго конфиденциально!)
 *.session
@@ -86,6 +87,8 @@ xtts_v2/
 *.safetensors
 discordbot/voice_models/
 tts_models_sandbox/
+downloaded_youtube/
+Clips/
 installer/payload/
 installer/dist/
 

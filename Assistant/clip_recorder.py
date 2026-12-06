@@ -28,15 +28,13 @@ PROJECT_ROOT = BASE_DIR.parent
 AUDIO_SAMPLE_RATE = 48000
 AUDIO_CHANNELS = 2
 AUDIO_BYTES_PER_FRAME = AUDIO_CHANNELS * 2  # s16le = 4 байта на фрейм
-DEFAULT_CAPTURE_FPS = 24
+DEFAULT_CAPTURE_FPS = 20
 
 _BELOW_NORMAL_PRIORITY_CLASS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _FFMPEG_LOW_OVERHEAD_FLAGS = (_CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0
 
 _AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
-_AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000
-_AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000
 _AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002
 
 _ENCODER_CANDIDATES: List[Tuple[str, List[str]]] = [
@@ -75,10 +73,12 @@ _ENCODER_CANDIDATES: List[Tuple[str, List[str]]] = [
     (
         "h264_mf",
         [
+            "-sws_flags", "neighbor",
+            "-filter_threads", "1",
             "-c:v", "h264_mf",
             "-hw_encoding", "true",
             "-rate_control", "u_vbr",
-            "-quality", "72",
+            "-quality", "70",
             "-pix_fmt", "nv12",
             "-g", str(DEFAULT_CAPTURE_FPS * 2),
         ],
@@ -233,22 +233,20 @@ def find_ffmpeg_executable() -> Optional[str]:
 
 
 def default_clips_output_dir() -> Path:
-    videos = Path.home() / "Videos" / "NoiraLimai_Clips"
-    if (Path.home() / "Videos").exists():
-        return videos
     return PROJECT_ROOT / "Clips"
 
 
-def _open_wasapi_loopback_client():
+def _open_wasapi_loopback_client(role: int = 0):
     """
-    Инициализирует WASAPI Loopback для системного устройства вывода звука по умолчанию
-    в формате PCM 48000 Hz, 2 канала, 16-bit (через Windows AUTOCONVERTPCM).
+    Инициализирует WASAPI Loopback для системного устройства вывода звука по указанной роли
+    (0 = eConsole / игра и система, 2 = eCommunications / голосовой чат) в его нативном формате
+    (без AUTOCONVERTPCM, чтобы 7.1/96kHz виртуальные устройства вроде SteelSeries Sonar не теряли звук).
     """
     import comtypes
-    from comtypes import CLSCTX_ALL, COMMETHOD, GUID, IUnknown
+    from comtypes import CLSCTX_ALL, COMMETHOD, CoCreateInstance, GUID, IUnknown
     from ctypes import POINTER, c_ubyte, c_uint32
-    from pycaw.pycaw import IAudioClient
-    from pycaw.utils import AudioUtilities
+    from pycaw.constants import CLSID_MMDeviceEnumerator
+    from pycaw.pycaw import AudioUtilities, IAudioClient, IMMDeviceEnumerator
 
     class IAudioCaptureClient(IUnknown):
         _iid_ = GUID("{C8ADBD64-E71E-48a0-A4DE-185C395CD317}")
@@ -267,41 +265,55 @@ def _open_wasapi_loopback_client():
             COMMETHOD([], ctypes.HRESULT, "GetNextPacketSize", (["out"], POINTER(c_uint32), "pNumFramesInNextPacket")),
         ]
 
-    spk = AudioUtilities.GetSpeakers()
-    if spk is None:
-        raise RuntimeError("Не найдено системное устройство вывода звука.")
-    dev = getattr(spk, "_dev", spk)
+    enm = CoCreateInstance(CLSID_MMDeviceEnumerator, IMMDeviceEnumerator, CLSCTX_ALL)
+    dev = enm.GetDefaultAudioEndpoint(0, int(role))
+    if dev is None:
+        raise RuntimeError(f"Не найдено системное устройство вывода звука (role={role}).")
+    wdev = AudioUtilities.CreateDevice(dev)
+    dev_id = str(getattr(wdev, "id", "") or "")
+
     audio_client = dev.Activate(IAudioClient._iid_, CLSCTX_ALL, None).QueryInterface(IAudioClient)
     mix_ptr = audio_client.GetMixFormat()
-    wf_cls = type(mix_ptr.contents)
-    req = wf_cls()
-    req.wFormatTag = 1  # WAVE_FORMAT_PCM
-    req.nChannels = AUDIO_CHANNELS
-    req.nSamplesPerSec = AUDIO_SAMPLE_RATE
-    req.wBitsPerSample = 16
-    req.nBlockAlign = AUDIO_BYTES_PER_FRAME
-    req.nAvgBytesPerSec = AUDIO_SAMPLE_RATE * AUDIO_BYTES_PER_FRAME
-    req.cbSize = 0
+    c = mix_ptr.contents
+    rate = int(c.nSamplesPerSec)
+    channels = int(c.nChannels)
+    bits = int(c.wBitsPerSample)
+    block_align = int(c.nBlockAlign) or (channels * max(1, bits // 8))
 
-    flags = (
-        _AUDCLNT_STREAMFLAGS_LOOPBACK
-        | _AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-        | _AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
-    )
-    # 200ms буфер (в единицах 100 нс)
-    audio_client.Initialize(0, flags, 2_000_000, 0, ctypes.pointer(req), None)
+    is_float = c.wFormatTag == 3
+    if c.wFormatTag == 65534 and int(c.cbSize) >= 22:
+        raw_hdr = ctypes.string_at(ctypes.addressof(c), 18 + int(c.cbSize))
+        if raw_hdr[24:28] == b"\x03\x00\x00\x00":
+            is_float = True
+
+    if is_float and bits == 32:
+        sample_fmt = "f32le"
+    elif bits == 32:
+        sample_fmt = "s32le"
+    elif bits == 24:
+        sample_fmt = "s24le"
+    else:
+        sample_fmt = "s16le"
+
+    audio_client.Initialize(0, _AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, mix_ptr, None)
     cap_client = audio_client.GetService(IAudioCaptureClient._iid_).QueryInterface(IAudioCaptureClient)
-    return comtypes, audio_client, cap_client
+    return comtypes, audio_client, cap_client, dev_id, sample_fmt, rate, channels, block_align
 
 
 class WasapiLoopbackAudioPipe:
     """
-    Захватывает системный звук Windows (WASAPI Loopback 48kHz stereo s16le) и передаёт
-    непрерывный PCM-поток с заполнителем тишины в именованный канал FFmpeg.
+    Захватывает системный звук Windows (WASAPI Loopback в нативном формате устройства)
+    и передаёт непрерывный поток с заполнителем тишины в именованный канал FFmpeg.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, role: int = 0) -> None:
+        self.role: int = int(role)
         self.pipe_name: str = f"\\\\.\\pipe\\noira_clip_aud_{uuid.uuid4().hex[:10]}"
+        self.sample_fmt: str = "s16le"
+        self.sample_rate: int = AUDIO_SAMPLE_RATE
+        self.channels: int = AUDIO_CHANNELS
+        self.block_align: int = AUDIO_BYTES_PER_FRAME
+        self.device_id: str = ""
         self._stop_evt = threading.Event()
         self._ready_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -395,7 +407,12 @@ class WasapiLoopbackAudioPipe:
             comtypes_mod = comtypes
             comtypes.CoInitialize()
             co_inited = True
-            _, audio_client, cap_client = _open_wasapi_loopback_client()
+            _, audio_client, cap_client, dev_id, sfmt, srate, sch, sbalign = _open_wasapi_loopback_client(self.role)
+            self.device_id = dev_id
+            self.sample_fmt = sfmt
+            self.sample_rate = srate
+            self.channels = sch
+            self.block_align = sbalign
             self._available = True
         except Exception as exc:
             self._error = str(exc)
@@ -441,10 +458,11 @@ class WasapiLoopbackAudioPipe:
                         try:
                             n = int(num_frames)
                             if n > 0:
+                                nbytes = n * self.block_align
                                 if (int(buf_flags) & _AUDCLNT_BUFFERFLAGS_SILENT) or not data_ptr:
-                                    chunks.append(b"\x00" * (n * AUDIO_BYTES_PER_FRAME))
+                                    chunks.append(b"\x00" * nbytes)
                                 else:
-                                    chunks.append(ctypes.string_at(data_ptr, n * AUDIO_BYTES_PER_FRAME))
+                                    chunks.append(ctypes.string_at(data_ptr, nbytes))
                                 frames_written += n
                         finally:
                             cap_client.ReleaseBuffer(num_frames)
@@ -456,7 +474,12 @@ class WasapiLoopbackAudioPipe:
                     except Exception:
                         pass
                     try:
-                        _, audio_client, cap_client = _open_wasapi_loopback_client()
+                        _, audio_client, cap_client, dev_id, sfmt, srate, sch, sbalign = _open_wasapi_loopback_client(self.role)
+                        self.device_id = dev_id
+                        self.sample_fmt = sfmt
+                        self.sample_rate = srate
+                        self.channels = sch
+                        self.block_align = sbalign
                         audio_client.Start()
                     except Exception:
                         audio_client = None
@@ -464,10 +487,10 @@ class WasapiLoopbackAudioPipe:
 
                 # WASAPI Loopback не выдаёт пакеты при полной тишине — дополняем по часам,
                 # чтобы звук не отставал от видео и не блокировал FFmpeg.
-                target_frames = int((time.monotonic() - t0) * AUDIO_SAMPLE_RATE)
+                target_frames = int((time.monotonic() - t0) * self.sample_rate)
                 if target_frames > frames_written:
-                    deficit = min(target_frames - frames_written, AUDIO_SAMPLE_RATE // 4)
-                    chunks.append(b"\x00" * (deficit * AUDIO_BYTES_PER_FRAME))
+                    deficit = min(target_frames - frames_written, self.sample_rate // 4)
+                    chunks.append(b"\x00" * (deficit * self.block_align))
                     frames_written += deficit
 
                 if chunks:
@@ -502,12 +525,51 @@ class WasapiLoopbackAudioPipe:
                     pass
 
 
-def _create_audio_pipe() -> Optional[WasapiLoopbackAudioPipe]:
+def _create_audio_pipe(role: int = 0) -> Optional[WasapiLoopbackAudioPipe]:
     """Создаёт и инициализирует WASAPI Loopback аудио-пайп (или None, если недоступен)."""
-    pipe = WasapiLoopbackAudioPipe()
+    pipe = WasapiLoopbackAudioPipe(role=role)
     if pipe.start():
         return pipe
     return None
+
+
+def _create_secondary_audio_pipe(primary_pipe: Optional[Any]) -> Optional[WasapiLoopbackAudioPipe]:
+    """
+    Если устройство связи (eCommunications, например SteelSeries Sonar - Chat)
+    отличается от основного (eConsole / игра), открывает второй loopback-канал.
+    """
+    primary_dev_id = str(getattr(primary_pipe, "device_id", "") or "").strip()
+    if not primary_dev_id:
+        return None
+    sec = WasapiLoopbackAudioPipe(role=2)
+    if not sec.start():
+        return None
+    if not sec.device_id or sec.device_id == primary_dev_id:
+        sec.stop()
+        return None
+    return sec
+
+
+def _append_audio_args(cmd: List[str], audio_pipe: Optional[Any], audio_pipe2: Optional[Any]) -> None:
+    if audio_pipe is None:
+        return
+    pipes = [audio_pipe] + ([audio_pipe2] if audio_pipe2 is not None else [])
+    for p in pipes:
+        cmd.extend([
+            "-thread_queue_size", "256",
+            "-f", str(getattr(p, "sample_fmt", "s16le")),
+            "-ar", str(int(getattr(p, "sample_rate", AUDIO_SAMPLE_RATE))),
+            "-ac", str(int(getattr(p, "channels", AUDIO_CHANNELS))),
+            "-i", p.pipe_name,
+        ])
+    if len(pipes) == 1:
+        cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+    else:
+        cmd.extend([
+            "-filter_complex", "[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]",
+            "-map", "0:v:0",
+            "-map", "[aout]",
+        ])
 
 
 class ReplayClipRecorder:
@@ -519,6 +581,7 @@ class ReplayClipRecorder:
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._audio_pipe: Optional[WasapiLoopbackAudioPipe] = None
+        self._audio_pipe2: Optional[WasapiLoopbackAudioPipe] = None
         self._buffer_segment_sec: int = 20
         self._buffer_has_audio: bool = False
         self._capture_mode: str = "gdigrab"
@@ -553,6 +616,7 @@ class ReplayClipRecorder:
             seg_sec = max(10, int(segment_sec))
             self._buffer_segment_sec = seg_sec
             audio_pipe = _create_audio_pipe()
+            audio_pipe2 = _create_secondary_audio_pipe(audio_pipe)
             has_audio = audio_pipe is not None
             self._buffer_has_audio = has_audio
 
@@ -567,16 +631,7 @@ class ReplayClipRecorder:
                 "-y",
                 *_build_capture_input_args(self._capture_mode, fps=fps),
             ]
-            if audio_pipe is not None:
-                cmd.extend([
-                    "-thread_queue_size", "256",
-                    "-f", "s16le",
-                    "-ar", str(AUDIO_SAMPLE_RATE),
-                    "-ac", str(AUDIO_CHANNELS),
-                    "-i", audio_pipe.pipe_name,
-                    "-map", "0:v:0",
-                    "-map", "1:a:0",
-                ])
+            _append_audio_args(cmd, audio_pipe, audio_pipe2)
             cmd.extend(profile["encoder_args"])
             if audio_pipe is not None:
                 cmd.extend([
@@ -605,6 +660,7 @@ class ReplayClipRecorder:
                     **kw,
                 )
                 self._audio_pipe = audio_pipe
+                self._audio_pipe2 = audio_pipe2
                 audio_note = " со звуком системы" if has_audio else " (без аудиопотока)"
                 return (
                     True,
@@ -615,6 +671,8 @@ class ReplayClipRecorder:
                 self._buffer_has_audio = False
                 if audio_pipe is not None:
                     audio_pipe.stop()
+                if audio_pipe2 is not None:
+                    audio_pipe2.stop()
                 return False, f"Не удалось запустить буфер клипов: {exc}"
 
     def stop_buffer(self) -> Tuple[bool, str]:
@@ -622,13 +680,21 @@ class ReplayClipRecorder:
             self._stopped_by_user = True
             proc = self._proc
             audio_pipe = self._audio_pipe
+            audio_pipe2 = self._audio_pipe2
             self._proc = None
             self._audio_pipe = None
+            self._audio_pipe2 = None
         if proc is None:
             if audio_pipe is not None:
                 audio_pipe.stop()
+            if audio_pipe2 is not None:
+                audio_pipe2.stop()
             return True, "Буфер клипов уже остановлен."
         try:
+            if audio_pipe is not None:
+                audio_pipe.stop()
+            if audio_pipe2 is not None:
+                audio_pipe2.stop()
             if proc.poll() is None:
                 try:
                     if proc.stdin:
@@ -636,14 +702,15 @@ class ReplayClipRecorder:
                         proc.stdin.flush()
                 except Exception:
                     pass
-            if audio_pipe is not None:
-                audio_pipe.stop()
             if proc.poll() is None:
                 try:
-                    proc.wait(timeout=3.0)
+                    proc.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
                     proc.terminate()
-                    proc.wait(timeout=2.0)
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
             return True, "Буфер клипов остановлен."
         except Exception as exc:
             return False, f"Ошибка остановки буфера клипов: {exc}"
@@ -707,6 +774,7 @@ class ReplayClipRecorder:
         # Прямая быстрая запись экрана + звука (когда кольцевой буфер был выключен)
         rec_sec = max(5, min(int(duration_sec or 10), 15))
         audio_pipe = _create_audio_pipe()
+        audio_pipe2 = _create_secondary_audio_pipe(audio_pipe)
         profile = _detect_video_pipeline(ffmpeg_exe, allow_ddagrab=not self._ddagrab_disabled)
         fps = int(profile["fps"])
         kw_low = _subprocess_kwargs(low_priority=True)
@@ -715,16 +783,7 @@ class ReplayClipRecorder:
             "-y",
             *_build_capture_input_args(profile["capture_mode"], fps=fps),
         ]
-        if audio_pipe is not None:
-            cmd_direct.extend([
-                "-thread_queue_size", "256",
-                "-f", "s16le",
-                "-ar", str(AUDIO_SAMPLE_RATE),
-                "-ac", str(AUDIO_CHANNELS),
-                "-i", audio_pipe.pipe_name,
-                "-map", "0:v:0",
-                "-map", "1:a:0",
-            ])
+        _append_audio_args(cmd_direct, audio_pipe, audio_pipe2)
         cmd_direct.extend([
             "-t", str(rec_sec),
             *profile["encoder_args"],
@@ -750,6 +809,8 @@ class ReplayClipRecorder:
         finally:
             if audio_pipe is not None:
                 audio_pipe.stop()
+            if audio_pipe2 is not None:
+                audio_pipe2.stop()
 
 
 global_clip_recorder = ReplayClipRecorder()

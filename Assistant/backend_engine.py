@@ -115,6 +115,10 @@ class ComputerSettings:
     alert_cpu_temp_c: int = 90
     alert_gpu_temp_c: int = 85
     alert_disk_free_gb: float = 5.0
+    ai_engine: str = "gemini"
+    limai_model_key: str = "qwen2.5-3b-q4_k_m"
+    limai_device_mode: str = "auto"
+    mp3_player_volume: int = 75
     last_modified: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -147,6 +151,10 @@ class ComputerSettings:
             "alert_cpu_temp_c": max(60, min(115, int(self.alert_cpu_temp_c))),
             "alert_gpu_temp_c": max(55, min(110, int(self.alert_gpu_temp_c))),
             "alert_disk_free_gb": round(_clamp_float(self.alert_disk_free_gb, 1.0, 100.0, 5.0), 1),
+            "ai_engine": str(self.ai_engine if self.ai_engine in {"limai", "gemini"} else "gemini"),
+            "limai_model_key": str(self.limai_model_key or "qwen2.5-3b-q4_k_m"),
+            "limai_device_mode": str(self.limai_device_mode if self.limai_device_mode in {"auto", "gpu", "cpu"} else "auto"),
+            "mp3_player_volume": max(0, min(100, int(self.mp3_player_volume))),
             "last_modified": self.last_modified
         }
 
@@ -179,6 +187,11 @@ class ComputerSettings:
         raw_wm = str(data.get("stt_whisper_model", "base") or "base").strip().lower()
         wm = raw_wm if raw_wm in {"tiny", "base", "small", "medium"} else "base"
 
+        raw_ai = str(data.get("ai_engine", "gemini") or "gemini").strip().lower()
+        ai_eng = raw_ai if raw_ai in {"limai", "gemini"} else "gemini"
+        raw_ldev = str(data.get("limai_device_mode", "auto") or "auto").strip().lower()
+        l_dev = raw_ldev if raw_ldev in {"auto", "gpu", "cpu"} else "auto"
+
         return cls(
             computer_name=data.get("computer_name", socket.gethostname().upper() if socket.gethostname() else "PC-ASSISTANT"),
             user_profile=profile,
@@ -208,6 +221,10 @@ class ComputerSettings:
             alert_cpu_temp_c=max(60, min(115, int(data.get("alert_cpu_temp_c", 90) or 90))),
             alert_gpu_temp_c=max(55, min(110, int(data.get("alert_gpu_temp_c", 85) or 85))),
             alert_disk_free_gb=round(_clamp_float(data.get("alert_disk_free_gb", 5.0), 1.0, 100.0, 5.0), 1),
+            ai_engine=ai_eng,
+            limai_model_key=str(data.get("limai_model_key", "qwen2.5-3b-q4_k_m") or "qwen2.5-3b-q4_k_m").strip(),
+            limai_device_mode=l_dev,
+            mp3_player_volume=max(0, min(100, int(data.get("mp3_player_volume", 75) or 75))),
             last_modified=data.get("last_modified", "")
         )
 
@@ -426,6 +443,44 @@ class SettingsManager:
             "stt_engine": str(getattr(self._settings, "stt_engine", "auto") or "auto"),
             "stt_whisper_model": str(getattr(self._settings, "stt_whisper_model", "base") or "base"),
         }
+
+    def get_ai_settings(self, reload_from_disk: bool = False) -> Dict[str, Any]:
+        if reload_from_disk:
+            self.reload()
+        return {
+            "ai_engine": str(getattr(self._settings, "ai_engine", "gemini") or "gemini"),
+            "limai_model_key": str(getattr(self._settings, "limai_model_key", "qwen2.5-3b-q4_k_m") or "qwen2.5-3b-q4_k_m"),
+            "limai_device_mode": str(getattr(self._settings, "limai_device_mode", "auto") or "auto"),
+        }
+
+    def update_ai_settings(
+        self,
+        *,
+        ai_engine: Optional[str] = None,
+        limai_model_key: Optional[str] = None,
+        limai_device_mode: Optional[str] = None,
+    ) -> bool:
+        self._settings = self._load()
+        if ai_engine is not None:
+            ae = str(ai_engine).strip().lower()
+            self._settings.ai_engine = ae if ae in {"limai", "gemini"} else "gemini"
+        if limai_model_key is not None:
+            self._settings.limai_model_key = str(limai_model_key).strip() or "qwen2.5-3b-q4_k_m"
+        if limai_device_mode is not None:
+            dm = str(limai_device_mode).strip().lower()
+            self._settings.limai_device_mode = dm if dm in {"auto", "gpu", "cpu"} else "auto"
+        self._save(self._settings)
+        return True
+
+    def get_mp3_volume(self) -> int:
+        return int(getattr(self._settings, "mp3_player_volume", 75) or 75)
+
+    def set_mp3_volume(self, volume: int) -> int:
+        val = max(0, min(100, int(volume)))
+        self._settings = self._load()
+        self._settings.mp3_player_volume = val
+        self._save(self._settings)
+        return val
 
     def update_stt_settings(self, *, stt_engine: Optional[str] = None, stt_whisper_model: Optional[str] = None) -> bool:
         self._settings = self._load()
@@ -1556,6 +1611,42 @@ class AssistantAICore:
             m_pl = re.match(r'^(?:(?:включи|поставь|запусти|импортируй|загрузи)\s+(?:плейлист)\s+(.+?)(?:\s+в\s+(?:дс|дискорде|discord|войсе|voice))?|(?:дискорд|discord|дс)\s+(?:плейлист|pl)\s+(.+)|(?:!|/)(?:playlist|pl)\s+(.+))$', q_trim, flags=re.IGNORECASE)
         if m_pl:
             pl_name = (m_pl.group(1) or m_pl.group(2) or m_pl.group(3) or "").strip()
+            if pl_name.lower().startswith(("http://", "https://")):
+                try:
+                    from discordbot.playlist_manager import parse_external_playlist_tracks, save_playlist
+
+                    imp_title, imp_tracks = parse_external_playlist_tracks(pl_name)
+                    if not imp_tracks:
+                        return {
+                            "intent": "DISCORD_PLAYLIST",
+                            "text": "⚠️ Не удалось извлечь треки по этой ссылке. Убедитесь, что плейлист публичный и открывается без авторизации.",
+                            "action_result": {"status": "error", "url": pl_name},
+                        }
+                    save_ok, save_msg = save_playlist(imp_title or "Импорт", imp_tracks, author="NoiraLimai")
+                    if not save_ok:
+                        return {
+                            "intent": "DISCORD_PLAYLIST",
+                            "text": f"⚠️ {save_msg}",
+                            "action_result": {"status": "error", "url": pl_name, "message": save_msg},
+                        }
+                    ok, res_msg = global_discord_service.play_playlist(imp_title or "Импорт")
+                    icon = "🎶" if ok else "⚠️"
+                    return {
+                        "intent": "DISCORD_PLAYLIST",
+                        "text": f"{icon} **Импортирован плейлист «{imp_title}» ({len(imp_tracks)} треков):**\n\n{res_msg}",
+                        "action_result": {
+                            "status": "success" if ok else "error",
+                            "playlist": imp_title,
+                            "track_count": len(imp_tracks),
+                            "message": res_msg,
+                        },
+                    }
+                except Exception as exc:
+                    return {
+                        "intent": "DISCORD_PLAYLIST",
+                        "text": f"❌ Ошибка импорта плейлиста по ссылке: {exc}",
+                        "action_result": {"status": "error", "url": pl_name, "error": str(exc)},
+                    }
             ok, res_msg = global_discord_service.play_playlist(pl_name)
             icon = "🎶" if ok else "⚠️"
             return {
@@ -2081,7 +2172,7 @@ class AssistantAICore:
         text = str(result.get("text") or "").strip()
         ar = result.get("action_result") if isinstance(result.get("action_result"), dict) else {}
 
-        if intent == "GEMINI_RESPONSE":
+        if intent in ("GEMINI_RESPONSE", "LIMAI_RESPONSE", "YT_DOWNLOAD", "MP3_PLAYER", "PC_FILE_TOOL"):
             return text
 
         if intent == "LAUNCH_APP":
@@ -2336,17 +2427,17 @@ class AssistantAICore:
     def _format_written_text(cls, result: Dict[str, Any], clean_query: str) -> str:
         intent = str(result.get("intent") or "")
         text = str(result.get("text") or "").strip()
-        if intent == "GEMINI_RESPONSE":
+        if intent in ("GEMINI_RESPONSE", "LIMAI_RESPONSE", "YT_DOWNLOAD", "MP3_PLAYER", "PC_FILE_TOOL"):
             return text
 
         if intent == "GENERAL_CHAT":
-            err = str(result.get("gemini_error") or "ключ Gemini API не настроен или недоступен").strip()
+            err = str(result.get("gemini_error") or "локальная модель Limai или ключ Gemini API не настроены").strip()
             return (
                 f"{text}\n\n"
                 f"📋 **Ход обработки (письменный режим):**\n"
                 f"1. Запрос `«{clean_query}»` проверен по локальным системным сценариям ПК.\n"
-                f"2. Прямая команда управления Windows не совпала — выполнена попытка генерации через Gemini ({err}).\n"
-                f"3. Выведен оффлайн-ответ; вы можете уточнить команду или проверить ключ в разделе «Интеграции»."
+                f"2. Прямая локальная команда не совпала — выполнена попытка генерации через активную LLM ({err}).\n"
+                f"3. Выведен оффлайн-ответ; переключить движок Limai / Gemini можно в верхней шапке."
             )
 
         steps = cls._WRITTEN_PROCESS_STEPS.get(intent)
@@ -2568,6 +2659,133 @@ class AssistantAICore:
         if sc is not None:
             self.scenario_manager.execute_scenario(sc)
 
+    def _process_v30_intent(self, query: str, lower: str) -> Optional[Dict[str, Any]]:
+        """Локальный разбор команд v3.0 (MP3-плеер, скачивание с YouTube, поиск файлов) без нагрузки на LLM."""
+        q_trim = (query or "").strip()
+        l_trim = (lower or "").strip()
+
+        # 1. Встроенный MP3-плеер Ноиры
+        if any(k in l_trim for k in ["громкость плеера", "громкость mp3", "звук плеера"]):
+            m_vol = re.search(r"(\d{1,3})", l_trim)
+            if m_vol:
+                vol = max(0, min(100, int(m_vol.group(1))))
+                from local_music_player import get_global_local_player
+                ok, msg = get_global_local_player().handle_remote_command("volume", vol)
+                self.settings_mgr.set_mp3_volume(vol)
+                return {"intent": "MP3_PLAYER", "text": f"🔊 {msg}", "action_result": {"success": ok, "volume": vol}}
+
+        if any(k in l_trim for k in [
+            "включи мой плеер", "включи плеер", "запусти плеер", "включи mp3 плеер",
+            "запусти mp3 плеер", "включи музыку в плеере", "продолжи плеер"
+        ]):
+            from local_music_player import get_global_local_player
+            ok, msg = get_global_local_player().handle_remote_command("play")
+            return {"intent": "MP3_PLAYER", "text": f"🎵 {msg}", "action_result": {"success": ok}}
+
+        if any(k in l_trim for k in ["пауза плеера", "поставь плеер на паузу", "останови плеер", "выключи плеер"]):
+            from local_music_player import get_global_local_player
+            ok, msg = get_global_local_player().handle_remote_command("pause")
+            return {"intent": "MP3_PLAYER", "text": f"⏸ {msg}", "action_result": {"success": ok}}
+
+        if any(k in l_trim for k in ["следующий трек", "дальше трек", "переключи на следующий трек"]):
+            from local_music_player import get_global_local_player
+            ok, msg = get_global_local_player().handle_remote_command("next")
+            return {"intent": "MP3_PLAYER", "text": f"⏭ {msg}", "action_result": {"success": ok}}
+
+        if any(k in l_trim for k in ["предыдущий трек", "прошлый трек", "назад трек"]):
+            from local_music_player import get_global_local_player
+            ok, msg = get_global_local_player().handle_remote_command("prev")
+            return {"intent": "MP3_PLAYER", "text": f"⏮ {msg}", "action_result": {"success": ok}}
+
+        # 2. Загрузчик YouTube -> downloaded_youtube/
+        from youtube_downloader import download_youtube, extract_youtube_url
+        yt_url = extract_youtube_url(q_trim)
+        if yt_url and any(k in l_trim for k in ["скачай", "загрузи", "download", "mp3", "mp4", "сохрани", "ютуб", "youtube"]):
+            fmt = "mp3" if any(k in l_trim for k in ["mp3", "аудио", "музык", "песн", "трек", "звук"]) else "mp4"
+            res = download_youtube(yt_url, fmt=fmt)
+            if res.get("ok"):
+                title = res.get("title") or "YouTube Media"
+                files = res.get("files") or []
+                return {
+                    "intent": "YT_DOWNLOAD",
+                    "text": f"📥 **YouTube ({fmt.upper()}) скачан!**\n• Название: **{title}**\n• Папка: `{res.get('output_dir')}`",
+                    "action_result": {"success": True, "format": fmt, "files": files},
+                }
+            return {
+                "intent": "YT_DOWNLOAD",
+                "text": f"❌ Не удалось скачать видео с YouTube: {res.get('error')}",
+                "action_result": {"success": False, "error": res.get("error")},
+            }
+
+        return None
+
+    def _dispatch_llm_mapped_command(
+        self,
+        intent_name: str,
+        target: str,
+        value: str,
+        raw_query: str,
+        lower: str,
+        gemini_api_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Выполняет структурированную команду, распознанную локальной LLM Limai."""
+        cmd = (intent_name or "").upper().strip()
+        if cmd == "LAUNCH_APP" and target:
+            ok, msg = self.app_controller.launch(target)
+            return {"intent": "LAUNCH_APP", "text": msg, "action_result": {"success": ok, "target": target}}
+        if cmd == "CLOSE_APP" and target:
+            ok, msg = self.app_controller.close(target)
+            return {"intent": "CLOSE_APP", "text": msg, "action_result": {"success": ok, "target": target}}
+        if cmd == "CLEAN_RAM":
+            res = self.action_engine.clean_ram()
+            return {"intent": "CLEAN_RAM", "text": f"🧹 {res.message}", "action_result": res.to_dict()}
+        if cmd == "SAVE_CLIP":
+            try:
+                dur = max(5, min(300, int(float(target or 30))))
+            except Exception:
+                dur = 30
+            ok, out_path, msg = global_clip_recorder.save_clip(duration_sec=dur)
+            return {"intent": "CLIP_SAVE", "text": f"🎬 {msg}", "action_result": {"success": ok, "duration_sec": dur, "path": str(out_path or "")}}
+        if cmd == "SCREENSHOT":
+            return self._execute_query_pipeline("сделай скриншот", gemini_api_key=gemini_api_key)
+        if cmd == "PLAY_DISCORD" and target:
+            ok, msg = global_discord_service.play_music(target)
+            return {"intent": "DISCORD_PLAY", "text": f"🎵 {msg}", "action_result": {"success": ok}}
+        if cmd == "MP3_CONTROL":
+            from local_music_player import get_global_local_player
+            act = (target or "play").strip()
+            arg = None
+            if ":" in act:
+                act, arg = act.split(":", 1)
+            ok, msg = get_global_local_player().handle_remote_command(act, arg)
+            return {"intent": "MP3_PLAYER", "text": f"🎵 {msg}", "action_result": {"success": ok}}
+        if cmd == "YT_DOWNLOAD" and target:
+            from youtube_downloader import download_youtube
+            fmt = "mp3" if str(value).lower() == "mp3" else "mp4"
+            res = download_youtube(target, fmt=fmt)
+            return {
+                "intent": "YT_DOWNLOAD",
+                "text": f"📥 **YouTube ({fmt.upper()}):** {res.get('title') or res.get('error')}",
+                "action_result": res,
+            }
+        if cmd == "OPEN_URL" and target:
+            url = target if target.startswith(("http://", "https://")) else f"https://{target}"
+            webbrowser.open(url)
+            return {"intent": "OPEN_URL", "text": f"🌐 Открываю `{url}`", "action_result": {"success": True, "url": url}}
+        if cmd == "SEND_TG" and target:
+            ok, r_name, r_msg = global_tg_service.send_message(target, value or "Привет!")
+            return {"intent": "SEND_TG", "text": f"✈️ Сообщение в {r_name}: {r_msg}" if ok else f"⚠️ {r_msg}", "action_result": {"success": ok}}
+        if cmd == "WEATHER":
+            return {"intent": "WEATHER_INFO", "text": self.weather_service.get_summary_for_ai(), "action_result": None}
+        if cmd == "PC_STATUS":
+            snap = self.telemetry.get_snapshot()
+            return {
+                "intent": "PC_STATUS",
+                "text": f"📊 **Статус ПК:** CPU {snap.cpu_percent:.0f}%, RAM {snap.ram_percent:.0f}% ({snap.ram_used_mb}/{snap.ram_total_mb} МБ), GPU {snap.gpu_percent:.0f}%",
+                "action_result": snap.to_dict(),
+            }
+        return {"intent": "LIMAI_RESPONSE", "text": f"Команда {cmd} обработана.", "action_result": None}
+
     def _process_v21_innovations_intent(
         self,
         query: str,
@@ -2714,7 +2932,7 @@ class AssistantAICore:
                 for c in rep.get("checks", [])
             ]
             body = (
-                f"🩺 **Доктор системы (v{rep.get('version', '2.1.0')}):** "
+                f"🩺 **Доктор системы (v{rep.get('version', '3.0.0')}):** "
                 f"пройдено `{rep.get('passed', 0)}/{rep.get('total', 0)}`\n\n" + "\n".join(lines)
             )
             return {
@@ -2960,6 +3178,11 @@ class AssistantAICore:
         v21_res = self._process_v21_innovations_intent(query, lower, gemini_api_key=gemini_api_key)
         if v21_res:
             return v21_res
+
+        # 0.00035 Нововведения v3.0 (YouTube Загрузчик, MP3-плеер, быстрый поиск файлов)
+        v30_res = self._process_v30_intent(query, lower)
+        if v30_res:
+            return v30_res
 
         # 0.001 Screenshot Intent (Снимок экрана)
         make_screen_triggers = [
@@ -5317,7 +5540,84 @@ class AssistantAICore:
                 "action_result": self.network_service.get_external_ip_info()
             }
 
-        # 9. Fallback or Gemini AI Online Generation
+        # 9. Активная LLM v3.0 («Limai» локальная 1-3B или «Google Gemini API»)
+        ai_cfg = self.settings_mgr.get_ai_settings()
+        active_engine = ai_cfg.get("ai_engine", "gemini")
+
+        if active_engine == "limai":
+            from shared.local_llm import global_limai_engine
+
+            ctx_parts = []
+            try:
+                known_tg = global_tg_service.get_known_dialog_names()
+                if known_tg:
+                    ctx_parts.append(f"Чаты Telegram: {', '.join(known_tg[:20])}")
+            except Exception:
+                pass
+            if any(k in lower for k in ["погод", "температур", "градус"]):
+                try:
+                    ctx_parts.append(f"Погода:\n{self.weather_service.get_summary_for_ai()}")
+                except Exception:
+                    pass
+            if any(k in lower for k in ["курс", "доллар", "евро", "биткоин", "btc"]):
+                try:
+                    ctx_parts.append(f"Курсы:\n{self.rates_service.format_rates_card()}")
+                except Exception:
+                    pass
+
+            limai_res = global_limai_engine.process_user_query(
+                query,
+                preferred_model_key=ai_cfg.get("limai_model_key", "qwen2.5-3b-q4_k_m"),
+                user_name=user_name,
+                comp_name=comp_name,
+                context_hints="\n".join(ctx_parts),
+                input_mode=input_mode,
+                force_device=ai_cfg.get("limai_device_mode", "auto"),
+                on_chunk=on_chunk,
+            )
+            if limai_res.get("ok"):
+                self._streamed_chunks_emitted = True
+                if limai_res.get("mode") == "command":
+                    mapped = self._dispatch_llm_mapped_command(
+                        str(limai_res.get("intent") or ""),
+                        str(limai_res.get("target") or ""),
+                        str(limai_res.get("value") or ""),
+                        query,
+                        lower,
+                        gemini_api_key=gemini_api_key,
+                    )
+                    if isinstance(mapped, dict):
+                        mapped.setdefault("limai_device", limai_res.get("device"))
+                        mapped.setdefault("limai_elapsed_ms", limai_res.get("elapsed_ms"))
+                    return mapped
+                return {
+                    "intent": "LIMAI_RESPONSE",
+                    "text": str(limai_res.get("reply") or "Готово!"),
+                    "action_result": {
+                        "engine": "limai",
+                        "device": limai_res.get("device"),
+                        "model": limai_res.get("model"),
+                        "elapsed_ms": limai_res.get("elapsed_ms"),
+                        "tok_per_sec": limai_res.get("tok_per_sec"),
+                        "tools_used": limai_res.get("tools_used", []),
+                    },
+                    "gemini_status": "ready",
+                }
+            limai_err = str(limai_res.get("error") or "модель Limai не установлена")
+            if not gemini_api_key:
+                return {
+                    "intent": "GENERAL_CHAT",
+                    "text": (
+                        f"⚠️ **Локальная модель Limai недоступна:** {limai_err}\n\n"
+                        f"Установите модель Qwen2.5 (1.5B / 3B) через переключатель в верхней шапке «Настройки Limai» "
+                        f"или переключите движок на **Google Gemini API**."
+                    ),
+                    "action_result": {"engine": "limai", "status": "error"},
+                    "gemini_status": "error",
+                    "gemini_error": limai_err,
+                }
+
+        # 9B. Fallback or Gemini AI Online Generation
         last_gemini_error = ""
         if gemini_api_key:
             try:
@@ -5422,6 +5722,8 @@ class AssistantAICore:
                         models.append(cm)
                 for m in models:
                     try:
+                        import time as _t
+                        _g_t0 = _t.perf_counter()
                         emit_probe(f"Gemini {m}", "start", "Запрос генерации ответа", component="GeminiAPI")
                         raw_text = None
                         if on_chunk:
@@ -5529,6 +5831,20 @@ class AssistantAICore:
                             final_text = raw_text
                             if action_notes:
                                 final_text = (raw_text + "\n\n" + "\n".join(action_notes)).strip()
+                            try:
+                                from shared.local_llm import record_llm_log
+                                record_llm_log(
+                                    engine="Gemini",
+                                    device="Cloud",
+                                    model=m,
+                                    prompt=query,
+                                    intent="GEMINI_RESPONSE",
+                                    elapsed_ms=int((_t.perf_counter() - _g_t0) * 1000),
+                                    status="ok",
+                                    response_preview=final_text,
+                                )
+                            except Exception:
+                                pass
                             return {
                                 "intent": "GEMINI_RESPONSE",
                                 "text": final_text,
@@ -5542,6 +5858,22 @@ class AssistantAICore:
             except Exception as e_gemini:
                 last_gemini_error = str(e_gemini)
                 emit_error("probe", "GeminiAPI", "Сбой обращения к Google Gemini API", exc=e_gemini)
+
+        if gemini_api_key and last_gemini_error:
+            try:
+                from shared.local_llm import record_llm_log
+                record_llm_log(
+                    engine="Gemini",
+                    device="Cloud",
+                    model="gemini-api",
+                    prompt=query,
+                    intent="ERROR",
+                    elapsed_ms=0,
+                    status="error",
+                    error=last_gemini_error[:300],
+                )
+            except Exception:
+                pass
 
         # 7. Default Offline Intelligent Fallback
         gemini_state = "no_key"

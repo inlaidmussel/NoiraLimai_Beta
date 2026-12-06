@@ -1,5 +1,5 @@
 """
-app.py - Главная точка входа десктопного приложения NoiraLimai PC Assistant v2.1.
+app.py - Главная точка входа десктопного приложения NoiraLimai PC Assistant v3.0.
 """
 
 try:
@@ -15,7 +15,7 @@ except Exception:
 try:
     import ctypes
 
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.2.1")
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.3.0")
 except Exception:
     pass
 
@@ -81,7 +81,7 @@ from shared.system_event_hub import emit_error, emit_event, global_event_hub
 
 setup_background_stdio(BASE_DIR / "assistant_stdio.log", max_bytes=5 * 1024 * 1024, backup_count=3)
 global_event_hub.install_global_hooks()
-global_event_hub.emit("noira", "SUCCESS", "Startup", "Инициализация модулей NoiraLimai PC Assistant v2.1")
+global_event_hub.emit("noira", "SUCCESS", "Startup", "Инициализация модулей NoiraLimai PC Assistant v3.0")
 logger = logging.getLogger("NoiraLimaiApp")
 _report_splash_stage(14, "Загрузка графического движка PySide6...")
 
@@ -173,6 +173,7 @@ from ui_theme import (
     SVG_INTEGRATIONS,
     SVG_LIST,
     SVG_MONITOR,
+    SVG_MUSIC,
     SVG_RAM,
     SVG_SCENARIOS,
     SVG_SEND,
@@ -183,6 +184,8 @@ from ui_theme import (
     play_bubble_entrance,
     svg_to_pixmap,
 )
+from local_music_player import get_global_local_player
+from music_player_view import MusicPlayerView
 from utilities_manager import UtilitiesManager
 from utilities_view import UtilitiesView, UtilityCardWidget
 from shared.local_xtts import global_xtts_client, resolve_xtts_config
@@ -294,7 +297,7 @@ class MainWindow(QMainWindow):
         self._v21_eval_tick = 0
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.setWindowTitle("NoiraLimai — Помощница для ПК v2.1")
+        self.setWindowTitle("NoiraLimai — Помощница для ПК v3.0")
         ico_file = Path(__file__).resolve().parent / "nl_assistant.ico"
         if not ico_file.exists():
             ico_file = Path(__file__).resolve().parent / "im_assistant.ico"
@@ -330,12 +333,17 @@ class MainWindow(QMainWindow):
         # Фоновый автозапуск Discord-бота (если включен в настройках)
         QTimer.singleShot(3000, self._check_discord_bot_autostart)
 
-        # Проверка работоспособности Gemini API Key и обновление индикатора в шапке
+        # Проверка работоспособности активного ИИ-движка (Limai / Gemini) и обновление индикатора в шапке
         self._gemini_probe_worker = None
         self._gemini_pill_state = "checking"
         self._last_gemini_probe_ts = 0.0
         self._last_gemini_probe_key = ""
-        self._refresh_gemini_pill_initial()
+        self._active_ai_engine = self.settings_mgr.get_ai_settings().get("ai_engine", "gemini")
+        self._sync_ai_engine_toggle_ui()
+        if self._active_ai_engine == "limai":
+            self._refresh_limai_pill()
+        else:
+            self._refresh_gemini_pill_initial()
         QTimer.singleShot(450, lambda: self._check_gemini_health_async(force=True))
 
         self._gemini_health_timer = QTimer(self)
@@ -864,6 +872,7 @@ class MainWindow(QMainWindow):
         self.settings_view.voice_settings_changed.connect(self._on_voice_settings_changed)
         self.settings_view.tts_settings_changed.connect(self._on_tts_settings_changed)
         self.settings_view.v21_automation_changed.connect(self._on_v21_automation_changed)
+        self.settings_view.ai_engine_changed.connect(lambda eng: self._set_active_ai_engine(eng, show_toast=False))
         self.stacked_widget.addWidget(self.settings_view)
 
         # Page 7: Integrations View
@@ -878,7 +887,7 @@ class MainWindow(QMainWindow):
         self.integrations_view.manual_check_report.connect(self._on_gmail_status_report)
         self.stacked_widget.addWidget(self.integrations_view)
 
-        # Page 8: Automation Hub View (Свои команды и авто-профили v2.1)
+        # Page 8: Automation Hub View (Свои команды и авто-профили v3.0)
         self.automation_view = AutomationHubView(
             global_custom_commands,
             global_profiles_mgr,
@@ -891,6 +900,15 @@ class MainWindow(QMainWindow):
         self.automation_view.run_command_requested.connect(self._on_automation_run_command)
         self.automation_view.profile_state_changed.connect(lambda _pid: self._apply_tts_toggle_ui())
         self.stacked_widget.addWidget(self.automation_view)
+
+        # Page 9: Built-in MP3 Player View (v3.0)
+        self.music_player_ctrl = get_global_local_player()
+        self.music_player_ctrl.set_volume(self.settings_mgr.get_mp3_volume())
+        self.music_player_view = MusicPlayerView(self.music_player_ctrl, self)
+        self.music_player_view.back_to_chat_requested.connect(self._switch_to_chat)
+        self.music_player_view.toast_requested.connect(self.show_toast)
+        self.utilities_view.send_youtube_mp3_to_player.connect(self.music_player_view.add_external_files)
+        self.stacked_widget.addWidget(self.music_player_view)
 
         main_layout.addWidget(self.stacked_widget, 1)
 
@@ -907,8 +925,8 @@ class MainWindow(QMainWindow):
         self._sidebar_collapsed = False
 
         layout = QVBoxLayout(self.sidebar_frame)
-        layout.setContentsMargins(12, 14, 12, 14)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(4)
 
         # Brand Header (NL logo + Noiralimai title + collapse toggle)
         self.brand_header_widget = QWidget()
@@ -941,7 +959,7 @@ class MainWindow(QMainWindow):
         brand_text_vbox.setSpacing(1)
         self.brand_title_lbl = QLabel("Noiralimai")
         self.brand_title_lbl.setObjectName("BrandTitle")
-        self.brand_sub_lbl = QLabel("PC Control v2.1")
+        self.brand_sub_lbl = QLabel("PC Control v3.0")
         self.brand_sub_lbl.setObjectName("BrandSubtitle")
         brand_text_vbox.addWidget(self.brand_title_lbl)
         brand_text_vbox.addWidget(self.brand_sub_lbl)
@@ -1015,7 +1033,7 @@ class MainWindow(QMainWindow):
         self.nav_container = QWidget()
         self.nav_layout = QVBoxLayout(self.nav_container)
         self.nav_layout.setContentsMargins(0, 0, 0, 0)
-        self.nav_layout.setSpacing(4)
+        self.nav_layout.setSpacing(2)
 
         # Dedicated Sliding Tab Indicator Pill
         self.sliding_indicator = QWidget(self.nav_container)
@@ -1037,17 +1055,19 @@ class MainWindow(QMainWindow):
             ("Утилиты", SVG_TOOLS),
             ("Сценарии", SVG_SCENARIOS),
             ("Команды и профили", SVG_SPARKLES),
+            ("MP3-плеер", SVG_MUSIC),
+            ("Интеграции", SVG_INTEGRATIONS),
         ]
 
         for key_name, svg_markup in nav_items:
             btn = QPushButton(f"  {key_name}")
             btn.setProperty("class", "sidebar-btn")
-            btn.setFixedHeight(44)
+            btn.setFixedHeight(36)
             is_active = (key_name == "Диалог")
             btn.setProperty("active", "true" if is_active else "false")
             icon_col = "#8B5CF6" if is_active else "#94A3B8"
-            btn.setIcon(create_svg_icon(svg_markup, icon_col, "#8B5CF6", 18))
-            btn.setIconSize(QSize(18, 18))
+            btn.setIcon(create_svg_icon(svg_markup, icon_col, "#8B5CF6", 17))
+            btn.setIconSize(QSize(17, 17))
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda checked, name=key_name, b=btn: self._on_sidebar_item_clicked(name, b))
             self.nav_layout.addWidget(btn)
@@ -1061,8 +1081,8 @@ class MainWindow(QMainWindow):
         self.uptime_card = QFrame()
         self.uptime_card.setObjectName("SidebarUptimeCard")
         uptime_layout = QVBoxLayout(self.uptime_card)
-        uptime_layout.setContentsMargins(12, 10, 12, 10)
-        uptime_layout.setSpacing(4)
+        uptime_layout.setContentsMargins(10, 7, 10, 7)
+        uptime_layout.setSpacing(3)
 
         uptime_hdr_layout = QHBoxLayout()
         uptime_hdr_layout.setSpacing(6)
@@ -1096,8 +1116,8 @@ class MainWindow(QMainWindow):
         self.stats_card = QFrame()
         self.stats_card.setObjectName("SidebarStatsCard")
         stats_vbox = QVBoxLayout(self.stats_card)
-        stats_vbox.setContentsMargins(12, 10, 12, 10)
-        stats_vbox.setSpacing(6)
+        stats_vbox.setContentsMargins(10, 7, 10, 7)
+        stats_vbox.setSpacing(4)
 
         # Header: Activity Icon + Title
         stats_hdr_layout = QHBoxLayout()
@@ -1177,7 +1197,7 @@ class MainWindow(QMainWindow):
         # Bottom pinned item: Настройки
         self.settings_btn = QPushButton("  Настройки")
         self.settings_btn.setProperty("class", "sidebar-btn")
-        self.settings_btn.setFixedHeight(44)
+        self.settings_btn.setFixedHeight(38)
         self.settings_btn.setIcon(create_svg_icon(SVG_SETTINGS, "#94A3B8", "#8B5CF6", 18))
         self.settings_btn.setIconSize(QSize(18, 18))
         self.settings_btn.setCursor(Qt.PointingHandCursor)
@@ -1245,7 +1265,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "sliding_indicator") or not target_btn:
             return
         # If target button is settings_btn (outside nav_container), hide indicator
-        if target_btn not in self.sidebar_buttons[:7]:
+        if target_btn.parent() is not self.nav_container:
             self.sliding_indicator.hide()
             return
 
@@ -1308,8 +1328,37 @@ class MainWindow(QMainWindow):
         self.comp_btn.clicked.connect(self._open_rename_dialog)
         layout.addWidget(self.comp_btn)
 
-        # Center: System Status Pill with live PulsingStatusDot
+        # Center: AI Engine Switcher (Limai Локальная 3B | Google Gemini API) + Live Status Pill
         layout.addStretch()
+        ai_switch_box = QFrame()
+        ai_switch_box.setObjectName("AiEngineSwitchBox")
+        ai_switch_box.setFixedHeight(28)
+        ai_switch_box.setStyleSheet("""
+            #AiEngineSwitchBox {
+                background-color: #101320;
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 14px;
+            }
+        """)
+        ai_sw_lay = QHBoxLayout(ai_switch_box)
+        ai_sw_lay.setContentsMargins(3, 2, 3, 2)
+        ai_sw_lay.setSpacing(2)
+
+        self.btn_engine_limai = QPushButton("🧠 Limai")
+        self.btn_engine_limai.setFixedHeight(22)
+        self.btn_engine_limai.setCursor(Qt.PointingHandCursor)
+        self.btn_engine_limai.setToolTip("Переключиться на локальную LLM Limai (Qwen2.5-3B / 1.5B, автобалансировка CPU/GPU)")
+        self.btn_engine_limai.clicked.connect(lambda: self._set_active_ai_engine("limai", show_toast=True))
+        ai_sw_lay.addWidget(self.btn_engine_limai)
+
+        self.btn_engine_gemini = QPushButton("✨ Gemini")
+        self.btn_engine_gemini.setFixedHeight(22)
+        self.btn_engine_gemini.setCursor(Qt.PointingHandCursor)
+        self.btn_engine_gemini.setToolTip("Переключиться на облачный Google Gemini API")
+        self.btn_engine_gemini.clicked.connect(lambda: self._set_active_ai_engine("gemini", show_toast=True))
+        ai_sw_lay.addWidget(self.btn_engine_gemini)
+        layout.addWidget(ai_switch_box)
+
         self.status_pill = QFrame()
         self.status_pill.setObjectName("StatusBadge")
         self.status_pill.setFixedHeight(28)
@@ -1348,32 +1397,6 @@ class MainWindow(QMainWindow):
         self.tts_toggle_pill.clicked.connect(self._on_tts_toggle_clicked)
         self._apply_tts_toggle_ui()
         layout.addWidget(self.tts_toggle_pill)
-
-        # Right: Integrations Button
-        self.user_btn = QPushButton("  Интеграции")
-        self.user_btn.setObjectName("UserProfileButton")
-        self.user_btn.setFixedHeight(30)
-        self.user_btn.setIcon(create_svg_icon(SVG_INTEGRATIONS, "#8B5CF6", "#FFFFFF", 15))
-        self.user_btn.setIconSize(QSize(15, 15))
-        self.user_btn.setCursor(Qt.PointingHandCursor)
-        self.user_btn.setStyleSheet("""
-            #UserProfileButton {
-                background-color: rgba(255, 255, 255, 0.04);
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 15px;
-                padding: 0 14px;
-                color: #E5E7EB;
-                font-size: 12px;
-                font-weight: 500;
-            }
-            #UserProfileButton:hover {
-                background-color: rgba(255, 255, 255, 0.08);
-                border-color: #7C3AED;
-                color: #FFFFFF;
-            }
-        """)
-        self.user_btn.clicked.connect(self._on_integrations_clicked)
-        layout.addWidget(self.user_btn)
 
         return header
 
@@ -1651,6 +1674,15 @@ class MainWindow(QMainWindow):
             self.stacked_widget.setCurrentIndexAnimated(8)
             if hasattr(self, "automation_view"):
                 QTimer.singleShot(160, self.automation_view.refresh_view)
+        elif any(k in norm_name for k in ("MP3-ПЛЕЕР", "ПЛЕЕР", "MUSIC")):
+            self.stacked_widget.setCurrentIndexAnimated(9)
+            if hasattr(self, "music_player_view"):
+                self.music_player_view.refresh_playlists()
+                self.music_player_view.refresh_tracks()
+        elif any(k in norm_name for k in ("ИНТЕГРАЦИИ", "INTEGRATIONS")):
+            self.stacked_widget.setCurrentIndexAnimated(7)
+            if hasattr(self, "integrations_view"):
+                QTimer.singleShot(40, self.integrations_view.refresh_view)
         elif any(k in norm_name for k in ("НАСТРОЙКИ", "SETTINGS")):
             self.stacked_widget.setCurrentIndexAnimated(6)
             QTimer.singleShot(160, self.settings_view.refresh_view)
@@ -1665,13 +1697,19 @@ class MainWindow(QMainWindow):
         self.stacked_widget.setCurrentIndexAnimated(7)
         if hasattr(self, 'integrations_view'):
             QTimer.singleShot(40, self.integrations_view.refresh_view)
+        target_btn = None
         for btn, orig_text, svg_code in getattr(self, "sidebar_btn_registry_full", []):
-            if btn.property("active") == "true":
-                btn.setProperty("active", "false")
-                btn.setIcon(create_svg_icon(svg_code, "#94A3B8", "#8B5CF6", 18))
+            is_int = "ИНТЕГРАЦИИ" in orig_text.upper()
+            if is_int:
+                target_btn = btn
+            if btn.property("active") != ("true" if is_int else "false"):
+                btn.setProperty("active", "true" if is_int else "false")
+                btn.setIcon(create_svg_icon(svg_code, "#8B5CF6" if is_int else "#94A3B8", "#8B5CF6", 18))
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
-        if hasattr(self, 'sliding_indicator'):
+        if target_btn is not None:
+            self._move_sliding_indicator(target_btn)
+        elif hasattr(self, 'sliding_indicator'):
             self.sliding_indicator.hide()
 
     def _switch_to_chat(self):
@@ -2352,7 +2390,103 @@ class MainWindow(QMainWindow):
                 return True
         return super().eventFilter(obj, event)
 
+    def _sync_ai_engine_toggle_ui(self):
+        if not hasattr(self, "btn_engine_limai") or not hasattr(self, "btn_engine_gemini"):
+            return
+        cur = getattr(self, "_active_ai_engine", "gemini")
+        active_css = """
+            QPushButton {
+                background-color: #7C3AED;
+                color: #FFFFFF;
+                border: none;
+                border-radius: 11px;
+                padding: 0 10px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+        """
+        idle_css = """
+            QPushButton {
+                background-color: transparent;
+                color: #94A3B8;
+                border: none;
+                border-radius: 11px;
+                padding: 0 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QPushButton:hover { color: #E2E8F0; background-color: rgba(255,255,255,0.06); }
+        """
+        self.btn_engine_limai.setStyleSheet(active_css if cur == "limai" else idle_css)
+        self.btn_engine_gemini.setStyleSheet(active_css if cur == "gemini" else idle_css)
+
+    def _set_active_ai_engine(self, engine: str, show_toast: bool = False):
+        norm = "limai" if str(engine).lower().strip() == "limai" else "gemini"
+        self._active_ai_engine = norm
+        self.settings_mgr.update_ai_settings(ai_engine=norm)
+        self._sync_ai_engine_toggle_ui()
+        if hasattr(self, "settings_view") and hasattr(self.settings_view, "sync_ai_engine_selector"):
+            self.settings_view.sync_ai_engine_selector(norm)
+        if norm == "limai":
+            self._refresh_limai_pill()
+            if show_toast:
+                self.show_toast("ИИ-движок: Limai", "Включена локальная модель Qwen2.5 (балансировка CPU/GPU).", SVG_CHECK)
+        else:
+            self._refresh_gemini_pill_initial()
+            self._check_gemini_health_async(force=True)
+            if show_toast:
+                self.show_toast("ИИ-движок: Gemini API", "Переключено на облачный Google Gemini API.", SVG_CHECK)
+
+    def _refresh_limai_pill(self):
+        try:
+            from shared.local_llm import get_limai_status
+            ai_cfg = self.settings_mgr.get_ai_settings()
+            st = get_limai_status(preferred_key=ai_cfg.get("limai_model_key"))
+            state = st["state"]
+            if state == "ready":
+                dev = st.get("recommended_device", "CPU")
+                lbl = f"Limai (Локальная) | Готова ({dev})"
+                dot, txt, bg, brd = "#10B981", "#34D399", "rgba(16, 185, 129, 0.10)", "rgba(16, 185, 129, 0.25)"
+            elif state == "no_runtime":
+                lbl = "Limai | Нужен llama-cpp"
+                dot, txt, bg, brd = "#F59E0B", "#FCD34D", "rgba(245, 158, 11, 0.10)", "rgba(245, 158, 11, 0.28)"
+            elif state == "no_model":
+                lbl = "Limai | Модель не скачана"
+                dot, txt, bg, brd = "#F59E0B", "#FCD34D", "rgba(245, 158, 11, 0.10)", "rgba(245, 158, 11, 0.28)"
+            else:
+                lbl = "Limai | Не установлена"
+                dot, txt, bg, brd = "#F43F5E", "#FDA4AF", "rgba(244, 63, 94, 0.12)", "rgba(244, 63, 94, 0.35)"
+            detail = st.get("detail", lbl)
+        except Exception as exc:
+            lbl = "Limai | Ошибка проверки"
+            dot, txt, bg, brd = "#F43F5E", "#FDA4AF", "rgba(244, 63, 94, 0.12)", "rgba(244, 63, 94, 0.35)"
+            detail = str(exc)
+
+        if hasattr(self, "status_pill"):
+            self.status_pill.setStyleSheet(f"""
+                #StatusBadge {{
+                    background-color: {bg};
+                    border: 1px solid {brd};
+                    border-radius: 14px;
+                }}
+                #StatusBadge:hover {{ border: 1.5px solid {dot}; }}
+            """)
+            self.status_pill.setToolTip(f"{detail}\n(Нажмите для настройки/скачивания Limai в Настройках)")
+        if hasattr(self, "status_dot"):
+            self.status_dot.set_color(dot)
+        if hasattr(self, "status_badge_lbl"):
+            self.status_badge_lbl.setText(lbl)
+            self.status_badge_lbl.setStyleSheet(f"color: {txt}; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+
     def _on_status_pill_clicked(self):
+        if getattr(self, "_active_ai_engine", "gemini") == "limai":
+            self._refresh_limai_pill()
+            for btn, _txt, _svg in getattr(self, "sidebar_btn_registry_full", []):
+                if "НАСТРОЙКИ" in btn.text().upper():
+                    self._on_sidebar_item_clicked("НАСТРОЙКИ", btn)
+                    return
+            self.stacked_widget.setCurrentIndexAnimated(6)
+            return
         if getattr(self, "_gemini_pill_state", "") == "no_key":
             self._on_integrations_clicked()
             return
@@ -2418,14 +2552,16 @@ class MainWindow(QMainWindow):
             return
 
         self._last_gemini_probe_key = key
-        self._apply_gemini_status_pill("checking", "Проверка подключения к Google Gemini API...")
+        if getattr(self, "_active_ai_engine", "gemini") == "gemini":
+            self._apply_gemini_status_pill("checking", "Проверка подключения к Google Gemini API...")
         self._gemini_probe_worker = GeminiHealthProbeWorker(api_key=key, parent=self)
         self._gemini_probe_worker.status_ready.connect(self._on_gemini_probe_finished)
         self._gemini_probe_worker.start()
 
     def _on_gemini_probe_finished(self, state: str, detail: str):
         self._last_gemini_probe_ts = time.time()
-        self._apply_gemini_status_pill(state, detail)
+        if getattr(self, "_active_ai_engine", "gemini") == "gemini":
+            self._apply_gemini_status_pill(state, detail)
 
     def _scroll_to_bottom(self, force: bool = False):
         if hasattr(self, 'chat_scroll') and hasattr(self.chat_scroll, 'scroll_to_bottom'):
@@ -2467,7 +2603,7 @@ class _NoiraFallbackSplash(QFrame):
 
         txt_col = QVBoxLayout()
         txt_col.setSpacing(4)
-        title_lbl = QLabel("NoiraLimai  v2.1")
+        title_lbl = QLabel("NoiraLimai  v3.0")
         title_lbl.setStyleSheet("font-size: 20px; font-weight: 700; color: #F8FAFC; border: none; background: transparent;")
         sub_lbl = QLabel("Персональная умная ИИ-помощница")
         sub_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; border: none; background: transparent;")
@@ -2521,14 +2657,14 @@ def main():
             sys.exit(0)
 
         ERROR_ALREADY_EXISTS = 183
-        mutex_name = "Global\\AI_PC_Assistant_App_Instance_Mutex"
+        mutex_name = "Global\\NoiraLimai_v3_App_Instance_Mutex"
         _app_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, mutex_name)
         if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-            hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v2.1")
+            hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v3.0")
+            if not hwnd:
+                hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v2.1")
             if not hwnd:
                 hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v2.0")
-            if not hwnd:
-                hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощник для ПК v2.0")
             if not hwnd:
                 hwnd = ctypes.windll.user32.FindWindowW(None, "NoiraLimai — Помощница для ПК v1.6")
             if not hwnd:

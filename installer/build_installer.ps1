@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Сборка бинарников и оффлайн-пакета установщика NoiraLimai v2.1.
+    Сборка бинарников и оффлайн-пакета установщика NoiraLimai v3.0.
 #>
 param(
     [switch]$SkipAppPayloadCopy,
@@ -38,8 +38,8 @@ if (-not $SkipAppPayloadCopy) {
     if (Test-Path -LiteralPath $appOut) { Remove-Item -LiteralPath $appOut -Recurse -Force }
     New-Item -ItemType Directory -Path $appOut -Force | Out-Null
 
-    $skipDirs = @('__pycache__', '.git', '.pytest_cache', '.ruff_cache', '.venv', '.venv_tts', 'venv', 'tts_cache', 'voices', 'models', 'tools', 'installer')
-    $skipFiles = @('.env', 'assistant_settings.json', 'config.json', 'integrations_config.json', 'scenarios.json', 'todo_tasks.json', 'app_index.json', 'custom_commands.json', 'auto_profiles.json', 'gmail_seen_ids.json', 'discord_config.json', 'authorized_users.json', 'voice_config.json', 'playlists.json', 'bot_control_bridge.json', 'discord_incoming.json', 'discord_outgoing.json', 'discord_activity.json', 'bot_config.json', 'control_bridge.json', 'antigravity_bridge.json')
+    $skipDirs = @('__pycache__', '.git', '.pytest_cache', '.ruff_cache', '.venv', '.venv_tts', 'venv', 'tts_cache', 'voices', 'models', 'tools', 'installer', 'Clips', 'downloaded_youtube')
+    $skipFiles = @('.env', 'assistant_settings.json', 'config.json', 'integrations_config.json', 'scenarios.json', 'todo_tasks.json', 'app_index.json', 'custom_commands.json', 'auto_profiles.json', 'local_playlists.json', 'gmail_seen_ids.json', 'discord_config.json', 'authorized_users.json', 'voice_config.json', 'playlists.json', 'bot_control_bridge.json', 'discord_incoming.json', 'discord_outgoing.json', 'discord_activity.json', 'bot_config.json', 'control_bridge.json', 'antigravity_bridge.json', 'dialog_bridge.json', 'tg_incoming.json', 'tg_responses.json', 'telegram_activity.json', 'startup_debug.txt', '@automationlog.txt')
 
     Get-ChildItem -LiteralPath $root -Recurse -Force -File | ForEach-Object {
         $full = $_.FullName
@@ -49,7 +49,7 @@ if (-not $SkipAppPayloadCopy) {
             if ($skipDirs -contains $p) { return }
         }
         $lowName = $_.Name.ToLowerInvariant()
-        if ($lowName -match '\.(log|session|session-journal|pyc)$') { return }
+        if ($lowName -match '\.(log|session|session-journal|pyc|lnk)$') { return }
         if ($lowName -like '*.env' -and $lowName -ne '.env.example') { return }
         if ($skipFiles -contains $lowName) { return }
         if ($rel -eq 'NoiraLimai_Setup.exe') { return }
@@ -82,7 +82,7 @@ if ($CreateBundleZip) {
     Write-Host "=== 5. Упаковка переносимого архива установщика ===" -ForegroundColor Cyan
     $distDir = Join-Path $PSScriptRoot 'dist'
     New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-    $zipPath = Join-Path $distDir 'NoiraLimai_v2.1_Installer_Bundle.zip'
+    $zipPath = Join-Path $distDir 'NoiraLimai_v3.0_Installer_Bundle.zip'
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem

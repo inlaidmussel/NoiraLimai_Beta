@@ -14,13 +14,13 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyTitle("NoiraLimai v2.1 — Мастер установки")]
-[assembly: System.Reflection.AssemblyDescription("Умный установщик NoiraLimai: диагностика окружения, C++, Python, зависимости, FFmpeg и голоса Ноиры")]
+[assembly: System.Reflection.AssemblyTitle("NoiraLimai v3.0 — Мастер установки")]
+[assembly: System.Reflection.AssemblyDescription("Умный установщик NoiraLimai: диагностика окружения, C++, Python, зависимости, FFmpeg, голоса Ноиры и локальная LLM Limai")]
 [assembly: System.Reflection.AssemblyCompany("NoiraLimai")]
 [assembly: System.Reflection.AssemblyProduct("NoiraLimai Setup")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright © 2026 NoiraLimai")]
-[assembly: System.Reflection.AssemblyFileVersion("2.1.0.0")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.0")]
 
 namespace NoiraLimaiSetup
 {
@@ -226,7 +226,10 @@ namespace NoiraLimaiSetup
             // 7. FFmpeg
             ComponentCheckResult ffCheck = CheckFfmpeg(rep);
             rep.Components.Add(ffCheck);
-            // 8. DAVE patch + .env + launcher + shortcut
+            // 8. Локальная LLM Limai (опционально)
+            ComponentCheckResult limaiCheck = CheckLimaiLlm(rep);
+            rep.Components.Add(limaiCheck);
+            // 9. DAVE patch + .env + launcher + shortcut
             ComponentCheckResult postCheck = CheckPostSetup(rep);
             rep.Components.Add(postCheck);
 
@@ -735,6 +738,76 @@ namespace NoiraLimaiSetup
             return res;
         }
 
+        private static ComponentCheckResult CheckLimaiLlm(SystemAuditReport rep)
+        {
+            ComponentCheckResult res = new ComponentCheckResult();
+            res.Key = "limai_llm";
+            res.Title = "Локальная LLM Limai (Qwen2.5-3B + llama-cpp-python, опционально)";
+
+            string foundGguf = null;
+            string[] modelDirs = new string[] {
+                Path.Combine(rep.TargetDir, "models", "limai"),
+                Path.Combine(rep.TargetDir, "Assistant", "models", "limai")
+            };
+            foreach (string mDir in modelDirs)
+            {
+                if (!Directory.Exists(mDir)) continue;
+                string[] ggufs = Directory.GetFiles(mDir, "*.gguf", SearchOption.TopDirectoryOnly);
+                if (ggufs.Length > 0)
+                {
+                    FileInfo fi = new FileInfo(ggufs[0]);
+                    if (fi.Length > 50L * 1024L * 1024L)
+                    {
+                        foundGguf = ggufs[0];
+                        break;
+                    }
+                }
+            }
+
+            bool runtimeOk = false;
+            string venvPy = !string.IsNullOrEmpty(rep.VenvPythonPath) && File.Exists(rep.VenvPythonPath) ? rep.VenvPythonPath : "";
+            if (!string.IsNullOrEmpty(venvPy))
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo(venvPy, "-c \"import llama_cpp\"");
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    using (Process p = Process.Start(psi))
+                    {
+                        p.WaitForExit(5000);
+                        runtimeOk = (p.ExitCode == 0);
+                    }
+                }
+                catch { runtimeOk = false; }
+            }
+
+            if (runtimeOk && !string.IsNullOrEmpty(foundGguf))
+            {
+                res.IsReady = true;
+                res.DetailPath = foundGguf;
+                res.StatusText = "Модель Limai и llama-cpp-python готовы";
+                res.ActionText = "Пропустить";
+                res.DefaultChecked = false;
+            }
+            else if (!string.IsNullOrEmpty(foundGguf) && !runtimeOk)
+            {
+                res.IsReady = false;
+                res.DetailPath = foundGguf;
+                res.StatusText = "GGUF найдена, но не установлен llama-cpp-python";
+                res.ActionText = "Установить llama-cpp-python";
+                res.DefaultChecked = true;
+            }
+            else
+            {
+                res.IsReady = false;
+                res.StatusText = "Не установлена (опционально — без неё доступен Gemini API)";
+                res.ActionText = "Установить Limai (Qwen2.5-3B)";
+                res.DefaultChecked = false;
+            }
+            return res;
+        }
+
         private static ComponentCheckResult CheckPostSetup(SystemAuditReport rep)
         {
             ComponentCheckResult res = new ComponentCheckResult();
@@ -785,7 +858,7 @@ namespace NoiraLimaiSetup
 
         public static void PrintReportText(SystemAuditReport rep)
         {
-            Console.WriteLine("=== Диагностика NoiraLimai v2.1 ===");
+            Console.WriteLine("=== Диагностика NoiraLimai v3.0 ===");
             Console.WriteLine("ОС: " + rep.OsName + (rep.IsWindows10 ? "" : " [Внимание: тестировалось только на Windows 10]"));
             Console.WriteLine("Источник: " + rep.SourceRoot);
             Console.WriteLine("Целевая папка: " + rep.TargetDir);
@@ -837,7 +910,7 @@ namespace NoiraLimaiSetup
             try
             {
                 progress(5, "Подготовка установки...");
-                log("Старт установки NoiraLimai v2.1 в: " + target);
+                log("Старт установки NoiraLimai v3.0 в: " + target);
 
                 // 0. Копирование файлов приложения, если target != sourceRoot
                 if (!PathsEqual(target, rep.SourceRoot))
@@ -897,8 +970,15 @@ namespace NoiraLimaiSetup
                 // 6. FFmpeg
                 if (todo.Contains("ffmpeg"))
                 {
-                    progress(90, "Установка FFmpeg...");
+                    progress(85, "Установка FFmpeg...");
                     InstallFfmpeg(payload, target, log);
+                }
+
+                // 6.5. Локальная LLM Limai (опционально)
+                if (todo.Contains("limai_llm"))
+                {
+                    progress(90, "Установка локальной LLM Limai (Qwen2.5-3B + llama-cpp-python)...");
+                    InstallLimaiLlm(payload, target, rep, log);
                 }
 
                 // 7. Финальная настройка: DAVE patch, .env, лаунчер и ярлык
@@ -919,7 +999,7 @@ namespace NoiraLimaiSetup
                 }
 
                 progress(100, "Установка успешно завершена!");
-                log("[OK] NoiraLimai v2.1 полностью готова к запуску!");
+                log("[OK] NoiraLimai v3.0 полностью готова к запуску!");
                 return true;
             }
             catch (Exception ex)
@@ -937,13 +1017,89 @@ namespace NoiraLimaiSetup
         private static void CopyCleanAppFiles(string src, string dst, Action<string> log)
         {
             string appPayload = Path.Combine(PayloadDir(src), "app");
-            string copyFrom = Directory.Exists(Path.Combine(appPayload, "Assistant")) ? appPayload : src;
+            string copyFrom = null;
+            if (File.Exists(Path.Combine(appPayload, "Assistant", "app.py")))
+            {
+                copyFrom = appPayload;
+            }
+            else if (File.Exists(Path.Combine(src, "Assistant", "app.py")))
+            {
+                copyFrom = src;
+            }
+
+            if (string.IsNullOrEmpty(copyFrom))
+            {
+                if (File.Exists(Path.Combine(dst, "Assistant", "app.py")) && File.Exists(Path.Combine(dst, "requirements.txt")))
+                {
+                    log("Исходники приложения уже находятся в " + dst);
+                    return;
+                }
+                DownloadAndExtractAppFromGitHub(dst, log);
+                return;
+            }
+
             log("Копирование модулей приложения из " + copyFrom);
 
             string[] skipDirs = new string[] { "__pycache__", ".git", ".pytest_cache", ".ruff_cache", ".venv", ".venv_tts", "venv", "tts_cache", "payload", "dist", "build" };
-            string[] skipFiles = new string[] { ".env", "assistant_settings.json", "config.json", "integrations_config.json", "scenarios.json", "todo_tasks.json", "app_index.json", "custom_commands.json", "auto_profiles.json", "gmail_seen_ids.json", "discord_config.json", "authorized_users.json", "voice_config.json", "playlists.json", "bot_control_bridge.json", "discord_incoming.json", "discord_outgoing.json", "discord_activity.json", "bot_config.json", "control_bridge.json", "antigravity_bridge.json" };
+            string[] skipFiles = new string[] { ".env", "assistant_settings.json", "config.json", "integrations_config.json", "scenarios.json", "todo_tasks.json", "app_index.json", "custom_commands.json", "auto_profiles.json", "local_playlists.json", "gmail_seen_ids.json", "discord_config.json", "authorized_users.json", "voice_config.json", "playlists.json", "bot_control_bridge.json", "discord_incoming.json", "discord_outgoing.json", "discord_activity.json", "bot_config.json", "control_bridge.json", "antigravity_bridge.json", "dialog_bridge.json", "tg_incoming.json", "tg_responses.json", "telegram_activity.json", "startup_debug.txt" };
 
             CopyDirectoryFiltered(copyFrom, dst, skipDirs, skipFiles);
+        }
+
+        private static void DownloadAndExtractAppFromGitHub(string dst, Action<string> log)
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "noira_gh_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string zipPath = Path.Combine(tempRoot, "repo.zip");
+            string extractDir = Path.Combine(tempRoot, "extract");
+            try
+            {
+                Directory.CreateDirectory(extractDir);
+                string url = "https://github.com/inlaidmussel/NoiraLimai_Beta/archive/refs/heads/main.zip";
+                log("Локальный payload не найден. Скачивание исходников NoiraLimai с GitHub...");
+                DownloadFile(url, zipPath, log);
+
+                log("Распаковка исходников приложения...");
+                int rc = RunExec(
+                    "powershell.exe",
+                    "-NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '" + zipPath.Replace("'", "''") + "' -DestinationPath '" + extractDir.Replace("'", "''") + "' -Force\"",
+                    tempRoot,
+                    log
+                );
+                if (rc != 0)
+                {
+                    throw new Exception("Не удалось распаковать архив с GitHub (код " + rc + ").");
+                }
+
+                string foundRoot = null;
+                if (File.Exists(Path.Combine(extractDir, "Assistant", "app.py")))
+                {
+                    foundRoot = extractDir;
+                }
+                else
+                {
+                    foreach (string sub in Directory.GetDirectories(extractDir))
+                    {
+                        if (File.Exists(Path.Combine(sub, "Assistant", "app.py")))
+                        {
+                            foundRoot = sub;
+                            break;
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(foundRoot))
+                {
+                    throw new Exception("В скачанном архиве GitHub не найдена папка Assistant\\app.py.");
+                }
+
+                string[] skipDirs = new string[] { "__pycache__", ".git", ".pytest_cache", ".ruff_cache", ".venv", ".venv_tts", "venv", "tts_cache", "payload", "dist", "build" };
+                string[] skipFiles = new string[] { ".env", "assistant_settings.json", "config.json", "integrations_config.json", "scenarios.json", "todo_tasks.json", "app_index.json", "custom_commands.json", "auto_profiles.json", "gmail_seen_ids.json", "discord_config.json", "authorized_users.json", "voice_config.json", "playlists.json", "bot_control_bridge.json", "discord_incoming.json", "discord_outgoing.json", "discord_activity.json", "bot_config.json", "control_bridge.json", "antigravity_bridge.json" };
+                CopyDirectoryFiltered(foundRoot, dst, skipDirs, skipFiles);
+                log("Исходники NoiraLimai успешно загружены с GitHub.");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
         }
 
         private static void CopyDirectoryFiltered(string srcDir, string dstDir, string[] skipDirs, string[] skipFiles)
@@ -953,7 +1109,7 @@ namespace NoiraLimaiSetup
             {
                 string name = Path.GetFileName(file);
                 string low = name.ToLowerInvariant();
-                if (low.EndsWith(".log") || low.EndsWith(".session") || low.EndsWith(".session-journal") || low.EndsWith(".pyc")) continue;
+                if (low.EndsWith(".log") || low.EndsWith(".session") || low.EndsWith(".session-journal") || low.EndsWith(".pyc") || low.EndsWith(".lnk")) continue;
                 bool blocked = false;
                 foreach (string sf in skipFiles)
                 {
@@ -978,10 +1134,11 @@ namespace NoiraLimaiSetup
         private static void DownloadFile(string url, string dest, Action<string> log)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
+            try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
             log("Скачивание: " + url);
             using (WebClient wc = new WebClient())
             {
-                wc.Headers.Add("User-Agent", "NoiraLimaiSetup/2.1");
+                wc.Headers.Add("User-Agent", "NoiraLimaiSetup/3.0");
                 wc.DownloadFile(url, dest);
             }
         }
@@ -1201,6 +1358,23 @@ namespace NoiraLimaiSetup
             log("[OK] Голоса Ноиры (XTTS-v2 + Silero v4) установлены.");
         }
 
+        private static string FindInPath(string exeName)
+        {
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string dir in pathEnv.Split(';'))
+            {
+                string d = (dir ?? "").Trim().Trim('"');
+                if (string.IsNullOrEmpty(d)) continue;
+                try
+                {
+                    string cand = Path.Combine(d, exeName);
+                    if (File.Exists(cand)) return cand;
+                }
+                catch { }
+            }
+            return null;
+        }
+
         private static void InstallFfmpeg(string payload, string target, Action<string> log)
         {
             string srcFf = Path.Combine(payload, "ffmpeg", "ffmpeg.exe");
@@ -1214,9 +1388,129 @@ namespace NoiraLimaiSetup
             }
             else
             {
-                log("Локальный ffmpeg.exe не найден в payload — попытка установки через winget...");
-                RunExec("winget", "install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements", target, log);
+                bool wingetOk = false;
+                try
+                {
+                    if (!string.IsNullOrEmpty(FindInPath("winget.exe")))
+                    {
+                        log("Локальный ffmpeg.exe не найден в payload — установка через winget...");
+                        int rcWg = RunExec("winget", "install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements", target, log);
+                        wingetOk = (rcWg == 0);
+                    }
+                }
+                catch { wingetOk = false; }
+
+                if (!wingetOk || (!File.Exists(dstFf) && string.IsNullOrEmpty(FindInPath("ffmpeg.exe"))))
+                {
+                    log("Скачивание portable FFmpeg (gyan.dev)...");
+                    string tmpFfRoot = Path.Combine(Path.GetTempPath(), "noira_ff_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                    string ffZip = Path.Combine(tmpFfRoot, "ffmpeg.zip");
+                    string ffEx = Path.Combine(tmpFfRoot, "extract");
+                    try
+                    {
+                        Directory.CreateDirectory(ffEx);
+                        DownloadFile("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip", ffZip, log);
+                        int rcEx = RunExec(
+                            "powershell.exe",
+                            "-NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '" + ffZip.Replace("'", "''") + "' -DestinationPath '" + ffEx.Replace("'", "''") + "' -Force\"",
+                            tmpFfRoot,
+                            log
+                        );
+                        if (rcEx != 0) throw new Exception("Не удалось распаковать FFmpeg (код " + rcEx + ").");
+                        string[] foundExes = Directory.GetFiles(ffEx, "ffmpeg.exe", SearchOption.AllDirectories);
+                        if (foundExes.Length == 0) throw new Exception("ffmpeg.exe не найден внутри скачанного архива.");
+                        File.Copy(foundExes[0], dstFf, true);
+                        log("[OK] FFmpeg установлен в " + dstDir);
+                    }
+                    finally
+                    {
+                        try { if (Directory.Exists(tmpFfRoot)) Directory.Delete(tmpFfRoot, true); } catch { }
+                    }
+                }
             }
+        }
+
+        private static void InstallLimaiLlm(string payload, string target, SystemAuditReport rep, Action<string> log)
+        {
+            string venvPy = !string.IsNullOrEmpty(rep.VenvPythonPath) && File.Exists(rep.VenvPythonPath)
+                ? rep.VenvPythonPath
+                : Path.Combine(target, ".venv", "Scripts", "python.exe");
+            if (!File.Exists(venvPy))
+            {
+                venvPy = !string.IsNullOrEmpty(rep.DetectedPython314Path) ? rep.DetectedPython314Path : rep.DetectedAnyPythonPath;
+            }
+            if (!string.IsNullOrEmpty(venvPy) && File.Exists(venvPy))
+            {
+                log("Установка бинарного пакета llama-cpp-python (CUDA / CPU)...");
+                int rcPkg = -1;
+                string offlineWhlDir = Path.Combine(payload, "wheels_limai");
+                if (Directory.Exists(offlineWhlDir) && Directory.GetFiles(offlineWhlDir, "llama_cpp_python*.whl").Length > 0)
+                {
+                    rcPkg = RunExec(
+                        venvPy,
+                        "-m pip install --no-index --find-links \"" + offlineWhlDir + "\" llama-cpp-python nvidia-ml-py diskcache typing-extensions jinja2 psutil",
+                        target,
+                        log
+                    );
+                    if (rcPkg != 0)
+                    {
+                        rcPkg = RunExec(
+                            venvPy,
+                            "-m pip install --no-deps --find-links \"" + offlineWhlDir + "\" llama-cpp-python",
+                            target,
+                            log
+                        );
+                    }
+                }
+                if (rcPkg != 0)
+                {
+                    foreach (string mirrorArgs in new[] { "", "-i https://pypi.tuna.tsinghua.edu.cn/simple/ --trusted-host pypi.tuna.tsinghua.edu.cn " })
+                    {
+                        rcPkg = RunExec(
+                            venvPy,
+                            "-m pip install --only-binary=llama-cpp-python --prefer-binary " + mirrorArgs + "--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.21 nvidia-ml-py psutil",
+                            target,
+                            log
+                        );
+                        if (rcPkg == 0) break;
+                    }
+                }
+                if (rcPkg != 0)
+                {
+                    throw new Exception("Не удалось установить бинарный пакет llama-cpp-python (проверьте интернет-соединение).");
+                }
+            }
+
+            string modelsDir = Path.Combine(target, "models", "limai");
+            Directory.CreateDirectory(modelsDir);
+            string[] existingGgufs = Directory.GetFiles(modelsDir, "*.gguf", SearchOption.TopDirectoryOnly);
+            bool hasGguf = existingGgufs.Length > 0 && new FileInfo(existingGgufs[0]).Length > 50L * 1024L * 1024L;
+            string modelFile = "qwen2.5-3b-instruct-q4_k_m.gguf";
+            string dstModel = Path.Combine(modelsDir, modelFile);
+            string payloadModel = Path.Combine(payload, "limai", modelFile);
+
+            if (!hasGguf)
+            {
+                if (File.Exists(payloadModel))
+                {
+                    log("Копирование модели Qwen2.5-3B из локального payload...");
+                    File.Copy(payloadModel, dstModel, true);
+                }
+                else
+                {
+                    log("Загрузка Qwen2.5-3B-Instruct Q4_K_M (~1.95 ГБ)...");
+                    DownloadFile(
+                        "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf?download=true",
+                        dstModel,
+                        log
+                    );
+                }
+            }
+            else
+            {
+                log("[OK] Локальная GGUF-модель уже найдена: " + existingGgufs[0]);
+            }
+            log("[OK] Локальная LLM Limai установлена в " + modelsDir);
         }
 
         private static void RunPostSetup(string target, SystemAuditReport rep, Action<string> log)
@@ -1224,6 +1518,30 @@ namespace NoiraLimaiSetup
             string py = !string.IsNullOrEmpty(rep.VenvPythonPath) && File.Exists(rep.VenvPythonPath)
                 ? rep.VenvPythonPath
                 : (!string.IsNullOrEmpty(rep.DetectedPython314Path) ? rep.DetectedPython314Path : rep.DetectedAnyPythonPath);
+
+            // 0. Сборка нативного лаунчера Assistant\NoiraLimai.exe (если отсутствует в GitHub-архиве)
+            string assistantDir = Path.Combine(target, "Assistant");
+            string launcherExe = Path.Combine(assistantDir, "NoiraLimai.exe");
+            string launcherCs = Path.Combine(assistantDir, "NoiraLimai_Launcher.cs");
+            string cscExe = @"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe";
+            if (!File.Exists(launcherExe) && File.Exists(launcherCs) && File.Exists(cscExe))
+            {
+                log("Компиляция лаунчера Assistant\\NoiraLimai.exe...");
+                string icoPath = Path.Combine(assistantDir, "nl_assistant.ico");
+                string manifestPath = Path.Combine(assistantDir, "NoiraLimai_Launcher.manifest");
+                StringBuilder cscArgs = new StringBuilder();
+                cscArgs.Append("/nologo /target:winexe /platform:x64 /optimize+");
+                if (File.Exists(icoPath)) cscArgs.Append(" \"/win32icon:" + icoPath + "\"");
+                if (File.Exists(manifestPath)) cscArgs.Append(" \"/win32manifest:" + manifestPath + "\"");
+                cscArgs.Append(" \"/out:" + launcherExe + "\"");
+                cscArgs.Append(" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.dll");
+                cscArgs.Append(" \"" + launcherCs + "\"");
+                int rcCsc = RunExec(cscExe, cscArgs.ToString(), assistantDir, log);
+                if (rcCsc == 0 && File.Exists(launcherExe))
+                    log("[OK] Лаунчер NoiraLimai.exe успешно собран.");
+                else
+                    log("[ПРЕДУПРЕЖДЕНИЕ] Не удалось собрать NoiraLimai.exe (код " + rcCsc + ").");
+            }
 
             // 1. Патч DAVE E2EE
             string patchScript = Path.Combine(target, "apply_dave_patch.py");
@@ -1624,7 +1942,7 @@ namespace NoiraLimaiSetup
         private void InitializeUi()
         {
             this.FormBorderStyle = FormBorderStyle.None;
-            this.Text = "NoiraLimai v2.1 — Мастер установки";
+            this.Text = "NoiraLimai v3.0 — Мастер установки";
             this.Size = new Size(880, 740);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.BackColor = NoiraTheme.BgObsidian;
@@ -1646,7 +1964,7 @@ namespace NoiraLimaiSetup
             };
             Label titleTxt = new Label
             {
-                Text = "NoiraLimai PC Control v2.1  •  Мастер установки",
+                Text = "NoiraLimai PC Control v3.0  •  Мастер установки",
                 Location = new Point(16, 8),
                 AutoSize = true,
                 ForeColor = NoiraTheme.TextMuted,
@@ -1978,7 +2296,7 @@ namespace NoiraLimaiSetup
                     RunAuditToUi();
                     if (ok)
                     {
-                        MessageBox.Show("Установка NoiraLimai v2.1 успешно завершена!", "NoiraLimai Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        MessageBox.Show("Установка NoiraLimai v3.0 успешно завершена!", "NoiraLimai Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                     else
                     {

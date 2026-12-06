@@ -13,12 +13,12 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("NoiraLimai")]
-[assembly: System.Reflection.AssemblyDescription("NoiraLimai — Помощница для ПК v2.1")]
+[assembly: System.Reflection.AssemblyDescription("NoiraLimai — Помощница для ПК v3.0")]
 [assembly: System.Reflection.AssemblyCompany("NoiraLimai")]
 [assembly: System.Reflection.AssemblyProduct("NoiraLimai")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright © 2026 NoiraLimai")]
-[assembly: System.Reflection.AssemblyFileVersion("2.1.0.0")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.0")]
 
 namespace NoiraLimai
 {
@@ -307,7 +307,7 @@ namespace NoiraLimai
             using (StringFormat sf = new StringFormat() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 g.FillPath(badgeBg, badgePath);
-                g.DrawString("v2.1", badgeFont, badgeText, badgeRect, sf);
+                g.DrawString("v3.0", badgeFont, badgeText, badgeRect, sf);
             }
 
             using (Font subFont = new Font("Segoe UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel))
@@ -439,16 +439,12 @@ namespace NoiraLimai
             IntPtr hMutex = IntPtr.Zero;
             try
             {
-                hMutex = OpenMutex(0x00100000u, false, "Global\\AI_PC_Assistant_App_Instance_Mutex");
+                hMutex = OpenMutex(0x00100000u, false, "Global\\NoiraLimai_v3_App_Instance_Mutex");
                 if (hMutex == IntPtr.Zero) return false;
 
                 string[] titles = new string[]
                 {
-                    "NoiraLimai — Помощница для ПК v2.1",
-                    "NoiraLimai — Помощница для ПК v2.0",
-                    "NoiraLimai — Помощник для ПК v2.0",
-                    "NoiraLimai — Помощница для ПК v1.6",
-                    "AI PC Assistant - Помощник для ПК"
+                    "NoiraLimai — Помощница для ПК v3.0"
                 };
                 foreach (string title in titles)
                 {
@@ -701,7 +697,7 @@ namespace NoiraLimai
 
             try
             {
-                try { SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.2.1"); } catch { }
+                try { SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.3.0"); } catch { }
 
                 string exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
                 string assistantDir = exeDir;

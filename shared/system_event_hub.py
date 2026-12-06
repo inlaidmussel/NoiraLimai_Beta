@@ -32,7 +32,7 @@ DISCORD_DIR = PROJECT_ROOT / "discordbot"
 
 DEFAULT_SYSTEM_LOG_FILE = ASSISTANT_DIR / "system_events.log"
 
-VALID_SOURCES = ("noira", "telegram", "discord", "probe")
+VALID_SOURCES = ("noira", "llm", "telegram", "discord", "probe")
 VALID_LEVELS = ("DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR")
 
 _STD_LINE_RE = re.compile(
@@ -68,6 +68,8 @@ def _infer_source_from_logger(logger_name: str, msg: str = "") -> str:
     low_name = (logger_name or "").lower()
     low_msg = (msg or "").lower()
 
+    if any(k in low_name for k in ("local_llm", "limai", "gemini", "llm")):
+        return "llm"
     if any(k in low_msg for k in ("проба", "probe", "подключен", "connection", "imap.gmail", "ip-api", "ipinfo", "api.ipify", "gemini api", "socks5", "gradio")):
         if any(k in low_msg for k in ("проба", "probe", "попытка подключения", "проверка подключения", "пинг", "прокси")):
             return "probe"
@@ -158,6 +160,7 @@ class SystemEventHub:
         self._counts: Dict[str, int] = {
             "total": 0,
             "noira": 0,
+            "llm": 0,
             "telegram": 0,
             "discord": 0,
             "probe": 0,

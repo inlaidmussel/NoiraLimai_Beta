@@ -44,6 +44,7 @@ from shared.system_event_hub import SystemEvent, emit_probe, global_event_hub
 
 _SOURCE_META: Dict[str, Tuple[str, str, str]] = {
     "noira": ("NOIRA", "#A78BFA", "rgba(139, 92, 246, 0.16)"),
+    "llm": ("LLM", "#F472B6", "rgba(244, 114, 182, 0.16)"),
     "telegram": ("TG-BOT", "#38BDF8", "rgba(56, 189, 248, 0.16)"),
     "discord": ("DISCORD", "#818CF8", "rgba(99, 102, 241, 0.16)"),
     "probe": ("PROBE", "#2DD4BF", "rgba(45, 212, 191, 0.16)"),
@@ -379,6 +380,7 @@ class LiveConsolePanel(QWidget):
         sources = [
             ("all", "🌐 Все (0)"),
             ("noira", "✨ NoiraLimai (0)"),
+            ("llm", "🧠 Логи LLM (0)"),
             ("telegram", "✈️ ТГ-бот (0)"),
             ("discord", "🎮 Discord (0)"),
             ("probe", "🔌 Пробы (0)"),
@@ -778,6 +780,8 @@ class LiveConsolePanel(QWidget):
     def _update_counters(self, counts: Dict[str, int], shown: int):
         self.filter_btns["all"].setText(f"🌐 Все ({counts.get('total', 0)})")
         self.filter_btns["noira"].setText(f"✨ NoiraLimai ({counts.get('noira', 0)})")
+        if "llm" in self.filter_btns:
+            self.filter_btns["llm"].setText(f"🧠 Логи LLM ({counts.get('llm', 0)})")
         self.filter_btns["telegram"].setText(f"✈️ ТГ-бот ({counts.get('telegram', 0)})")
         self.filter_btns["discord"].setText(f"🎮 Discord ({counts.get('discord', 0)})")
         self.filter_btns["probe"].setText(f"🔌 Пробы ({counts.get('probe', 0)})")

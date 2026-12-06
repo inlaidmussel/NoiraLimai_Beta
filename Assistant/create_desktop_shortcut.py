@@ -71,7 +71,7 @@ def main():
             sc.Arguments = target_args
             sc.WorkingDirectory = dest_dir
             sc.IconLocation = f"{dest_ico},0"
-            sc.Description = "NoiraLimai — Помощница для ПК v2.1"
+            sc.Description = "NoiraLimai — Помощница для ПК v3.0"
             sc.Save()
             print("Created shortcut successfully:", sc_path)
         except Exception as sc_exc:

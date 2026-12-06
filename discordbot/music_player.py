@@ -25,6 +25,7 @@ from playlist_manager import (
     delete_playlist,
     list_playlists,
     add_track_to_playlist,
+    remove_track_from_playlist,
     parse_external_playlist_tracks,
     _clean_name,
 )
@@ -1069,21 +1070,94 @@ class MusicCog(commands.Cog, name="Музыка"):
         ok, msg = add_track_to_playlist(playlist_name, track_label, author=ctx.author.display_name)
         await ctx.send(f"{'❤️' if ok else '❌'} {msg}")
 
+    @commands.command(
+        name="pledit",
+        aliases=["editpl", "редактироватьплейлист"],
+        help="Редактировать плейлист: !pledit <название> [add <трек> | del <номер/название>]",
+    )
+    async def pledit_cmd(self, ctx: commands.Context, *, args: str = ""):
+        raw = (args or "").strip()
+        if not raw:
+            await ctx.send(
+                "✏️ **Редактирование плейлиста (`!pledit` / `!editpl`):**\n"
+                "• `!pledit <название>` — показать пронумерованный список треков\n"
+                "• `!pledit <название> add <трек или ссылка>` — добавить трек\n"
+                "• `!pledit <название> del <номер или часть названия>` — удалить трек"
+            )
+            return
+
+        import re
+
+        m_act = re.match(
+            r'^(?:"([^"]+)"|(.+?))\s+(add|добавить|del|remove|rm|удалить|show|показать)(?:\s+(.*))?$',
+            raw,
+            re.IGNORECASE,
+        )
+        if not m_act:
+            pl_name = _clean_name(raw)
+            action = "show"
+            value = ""
+        else:
+            pl_name = _clean_name((m_act.group(1) or m_act.group(2) or "").strip())
+            action = m_act.group(3).strip().lower()
+            value = (m_act.group(4) or "").strip()
+
+        if action in ("show", "показать"):
+            pl = get_playlist(pl_name)
+            if not pl:
+                await ctx.send(f"❌ Плейлист **«{pl_name}»** не найден.")
+                return
+            tracks = pl.get("tracks", [])
+            if not tracks:
+                await ctx.send(f"📭 Плейлист **«{pl.get('name', pl_name)}»** пуст.")
+                return
+            preview = [f"`{i}.` {t}" for i, t in enumerate(tracks[:25], 1)]
+            more = f"\n…и ещё {len(tracks) - 25} трек(ов)." if len(tracks) > 25 else ""
+            await ctx.send(
+                f"✏️ **Плейлист «{pl.get('name', pl_name)}» ({len(tracks)} треков):**\n"
+                + "\n".join(preview)
+                + more
+                + "\n\nУдалить: `!pledit " + pl.get("name", pl_name) + " del <номер>` | Добавить: `!pledit " + pl.get("name", pl_name) + " add <трек>`"
+            )
+            return
+
+        if action in ("add", "добавить"):
+            if not value:
+                queue = self.get_queue(ctx.guild.id)
+                if queue.current:
+                    value = queue.current.title or queue.current.webpage_url
+            if not value:
+                await ctx.send("❌ Укажите название трека или ссылку: `!pledit <название> add <трек>`")
+                return
+            ok, msg = add_track_to_playlist(pl_name, value, author=ctx.author.display_name)
+            await ctx.send(f"{'➕' if ok else '❌'} {msg}")
+            return
+
+        if action in ("del", "remove", "rm", "удалить"):
+            ok, msg = remove_track_from_playlist(pl_name, value)
+            await ctx.send(f"{'🗑️' if ok else '❌'} {msg}")
+            return
+
     async def _start_playback_of_playlist(self, ctx_or_guild: Any, playlist_name: str, target_channel: Optional[Any] = None) -> Tuple[bool, str]:
         name = _clean_name(playlist_name)
         is_url = name.lower().startswith(("http://", "https://")) and (
             "music.yandex." in name.lower() or "open.spotify.com" in name.lower()
         )
         pl: Optional[Dict[str, Any]] = None
+        imported_info: Optional[Tuple[str, int]] = None
         if is_url:
             loop = asyncio.get_event_loop()
             try:
                 ext_title, ext_tracks = await loop.run_in_executor(None, lambda: parse_external_playlist_tracks(name))
                 if ext_tracks:
-                    pl = {"name": ext_title or "Импорт плейлиста", "tracks": ext_tracks}
+                    pl_title = ext_title or "Импорт плейлиста"
+                    author_name = ctx_or_guild.author.display_name if isinstance(ctx_or_guild, commands.Context) else "Discord"
+                    save_playlist(pl_title, ext_tracks, author=author_name)
+                    pl = {"name": pl_title, "tracks": ext_tracks}
+                    imported_info = (pl_title, len(ext_tracks))
             except Exception as exc:
                 logger.warning(f"Ошибка импорта внешнего плейлиста ({name}): {exc}")
-        if pl is None:
+        if pl is None and not is_url:
             pl = get_playlist(name)
 
         is_ctx = isinstance(ctx_or_guild, commands.Context)
@@ -1092,12 +1166,22 @@ class MusicCog(commands.Cog, name="Музыка"):
         send_func = ctx.send if is_ctx else (target_channel.send if target_channel else None)
 
         if not pl:
-            pls = list_playlists()
-            avail = ", ".join([f"«{p['name']}»" for p in pls[:5]]) if pls else "нет"
-            msg = f"❌ Плейлист **«{name}»** не найден.\nДоступные: {avail}\nПосмотреть все: `!pls`"
+            if is_url:
+                msg = "❌ Не удалось импортировать треки по ссылке (проверьте, что плейлист публичный и ссылка корректна)."
+            else:
+                pls = list_playlists()
+                avail = ", ".join([f"«{p['name']}»" for p in pls[:5]]) if pls else "нет"
+                msg = f"❌ Плейлист **«{name}»** не найден.\nДоступные: {avail}\nПосмотреть все: `!pls`"
             if send_func:
                 await send_func(msg)
             return False, msg
+
+        if imported_info and send_func:
+            imp_title, imp_count = imported_info
+            await send_func(
+                f"📥 Плейлист **«{imp_title}»** ({imp_count} треков) импортирован и сохранён локально! "
+                f"Редактировать: `!pledit {imp_title} add/del ...`"
+            )
 
         tracks = pl.get("tracks", [])
         if not tracks:

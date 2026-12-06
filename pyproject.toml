@@ -1,6 +1,6 @@
 [project]
 name = "noiralimai-pc"
-version = "2.1.0"
+version = "3.0.0"
 description = "NoiraLimai PC Control — десктопный ИИ-ассистент, Telegram Userbot и Discord-бот для Windows"
 readme = "README.md"
 requires-python = ">=3.11"

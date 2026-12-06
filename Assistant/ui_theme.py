@@ -34,6 +34,7 @@ SVG_SPARKLES = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fi
 SVG_CHART = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>"""
 SVG_GMAIL = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>"""
 SVG_DISCORD = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6h0c0 0-1.5-1-3-1-0.2 0.3-0.4 0.7-0.5 1-1.6-0.2-3.3-0.2-4.9 0-0.2-0.3-0.4-0.7-0.5-1-1.5 0-3 1-3 1-3 4.5-3 9.5-3 9.5 1.5 1.1 3 1.1 3 1.1 0.4-0.5 0.7-1 1-1.6-0.5-0.2-1-0.5-1.5-0.8 0.1-0.1 0.2-0.2 0.3-0.3 3.3 1.5 6.9 1.5 10.2 0 0.1 0.1 0.2 0.2 0.3 0.3-0.5 0.3-1 0.6-1.5 0.8 0.3 0.6 0.6 1.1 1 1.6 0 0 1.5 0 3-1.1 0 0 0-5-3-9.5z"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/></svg>"""
+SVG_MUSIC = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>"""
 
 
 def svg_to_pixmap(svg_markup: str, color: str = "#60a5fa", size: int = 20) -> QPixmap:
@@ -273,14 +274,14 @@ QPushButton.sidebar-btn {
     background-color: transparent;
     color: #94A3B8;
     text-align: left;
-    padding: 0 14px;
-    border-radius: 12px;
+    padding: 0 12px;
+    border-radius: 10px;
     border: 1px solid transparent;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
-    margin: 3px 6px;
-    min-height: 44px;
-    max-height: 44px;
+    margin: 1px 6px;
+    min-height: 36px;
+    max-height: 36px;
 }
 
 QPushButton.sidebar-btn:hover {
@@ -308,9 +309,9 @@ QPushButton.sidebar-btn[active="true"] {
     border-bottom: 1px solid rgba(255, 255, 255, 0.03);
     border-left: 1px solid rgba(255, 255, 255, 0.04);
     border-right: 1px solid rgba(255, 255, 255, 0.04);
-    border-radius: 14px;
-    padding: 10px 12px;
-    margin: 4px 6px;
+    border-radius: 12px;
+    padding: 6px 10px;
+    margin: 2px 6px;
 }
 
 /* Sidebar Stats Card */
@@ -320,8 +321,8 @@ QPushButton.sidebar-btn[active="true"] {
     border-bottom: 1px solid rgba(255, 255, 255, 0.03);
     border-left: 1px solid rgba(255, 255, 255, 0.04);
     border-right: 1px solid rgba(255, 255, 255, 0.04);
-    border-radius: 16px;
-    padding: 10px 12px;
+    border-radius: 14px;
+    padding: 6px 10px;
     margin: 4px 6px;
 }
 

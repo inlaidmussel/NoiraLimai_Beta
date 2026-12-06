@@ -3,7 +3,6 @@ playlist_manager.py - Менеджер плейлистов для Discord-бо�
 Позволяет создавать, сохранять, просматривать, удалять и загружать плейлисты треков.
 """
 
-import os
 import re
 import json
 import time
@@ -146,6 +145,57 @@ def add_track_to_playlist(name: str, track: str, author: str = "") -> Tuple[bool
     return False, "Ошибка сохранения файла плейлистов."
 
 
+def remove_track_from_playlist(name: str, target: str) -> Tuple[bool, str]:
+    """Удаляет трек из плейлиста по номеру (1-based) или по части названия."""
+    clean = _clean_name(name)
+    query = (target or "").strip()
+    if not clean:
+        return False, "Не указано название плейлиста."
+    if not query:
+        return False, "Укажите номер трека или часть его названия для удаления."
+
+    data = load_playlists()
+    key = clean.lower()
+    entry = data.get(key)
+    if entry is None:
+        for k, v in data.items():
+            if k == key or v.get("name", "").lower() == key:
+                key = k
+                entry = v
+                break
+    if entry is None:
+        return False, f"Плейлист «{clean}» не найден."
+
+    tracks = list(entry.get("tracks", []))
+    if not tracks:
+        return False, f"Плейлист «{entry.get('name', clean)}» уже пуст."
+
+    remove_idx: Optional[int] = None
+    if query.isdigit():
+        num = int(query)
+        if 1 <= num <= len(tracks):
+            remove_idx = num - 1
+        else:
+            return False, f"В плейлисте «{entry.get('name', clean)}» только {len(tracks)} трек(ов), номер {num} вне диапазона."
+    else:
+        q_low = query.lower()
+        for i, tr in enumerate(tracks):
+            if q_low in tr.lower():
+                remove_idx = i
+                break
+
+    if remove_idx is None:
+        return False, f"Трек «{query}» не найден в плейлисте «{entry.get('name', clean)}»."
+
+    removed_track = tracks.pop(remove_idx)
+    entry["tracks"] = tracks
+    entry["updated_at"] = time.time()
+    entry["track_count"] = len(tracks)
+    if save_all_playlists(data):
+        return True, f"Трек «{removed_track}» удалён из плейлиста «{entry.get('name', clean)}» (осталось {len(tracks)} шт.)."
+    return False, "Ошибка сохранения файла плейлистов."
+
+
 def _fetch_text_url(url: str, timeout: float = 8.0) -> str:
     req = urllib.request.Request(
         url,
@@ -195,13 +245,14 @@ def _extract_tracks_from_yandex_payload(raw_text: str) -> Tuple[str, List[str]]:
 
     try:
         data = json.loads(raw_text)
-        pl = data.get("playlist", data)
+        pl = data.get("playlist") or data.get("result") or data
         if isinstance(pl, dict):
             if pl.get("title"):
                 title = str(pl["title"])
-            for tr in pl.get("tracks", []) or []:
-                if not isinstance(tr, dict):
+            for raw_tr in pl.get("tracks", []) or []:
+                if not isinstance(raw_tr, dict):
                     continue
+                tr = raw_tr.get("track") if isinstance(raw_tr.get("track"), dict) else raw_tr
                 t_title = str(tr.get("title") or "").strip()
                 artists = [str(a.get("name") or "").strip() for a in (tr.get("artists") or []) if isinstance(a, dict) and a.get("name")]
                 if t_title:
@@ -222,7 +273,7 @@ def _extract_tracks_from_yandex_payload(raw_text: str) -> Tuple[str, List[str]]:
     return title, tracks
 
 
-def parse_external_playlist_tracks(url: str, raw_content: Optional[str] = None, limit: int = 40) -> Tuple[str, List[str]]:
+def parse_external_playlist_tracks(url: str, raw_content: Optional[str] = None, limit: int = 150) -> Tuple[str, List[str]]:
     """Извлекает список треков из публичной ссылки Яндекс.Музыки или Spotify."""
     clean_url = (url or "").strip()
     low = clean_url.lower()
@@ -234,14 +285,33 @@ def parse_external_playlist_tracks(url: str, raw_content: Optional[str] = None, 
             embed_url = f"https://open.spotify.com/embed/{m.group(1)}/{m.group(2)}"
         html = raw_content if raw_content is not None else _fetch_text_url(embed_url)
         title, tracks = _extract_tracks_from_spotify_html(html)
+        if not tracks and raw_content is None:
+            try:
+                from urllib.parse import quote
+                oembed_raw = _fetch_text_url(f"https://open.spotify.com/oembed?url={quote(clean_url, safe='')}")
+                oembed = json.loads(oembed_raw)
+                o_title = str(oembed.get("title") or "").strip()
+                if o_title:
+                    title = o_title
+                    if m and m.group(1) == "track":
+                        tracks = [o_title]
+            except Exception:
+                pass
         return title, tracks[:limit]
 
     if "music.yandex." in low:
         raw = raw_content
         if raw is None:
             m_ym = re.search(r"/users/([^/]+)/playlists/(\d+)", clean_url)
+            m_uuid = re.search(r"/playlists/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", clean_url, re.IGNORECASE)
             if m_ym:
                 api_url = f"https://music.yandex.ru/handlers/playlist.jsx?owner={m_ym.group(1)}&kinds={m_ym.group(2)}"
+                try:
+                    raw = _fetch_text_url(api_url)
+                except Exception:
+                    raw = _fetch_text_url(clean_url)
+            elif m_uuid:
+                api_url = f"https://api.music.yandex.net/playlist/{m_uuid.group(1)}"
                 try:
                     raw = _fetch_text_url(api_url)
                 except Exception:

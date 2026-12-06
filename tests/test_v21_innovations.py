@@ -558,6 +558,18 @@ def test_discord_playlist_import_and_addtrack(monkeypatch, tmp_path):
 
 
 # 8. Telemetry Alert Monitor
+    # 4. Удаление и добавление треков (редактирование плейлиста)
+    pm.add_track_to_playlist("Рок", "Queen - Show Must Go On", author="Tester")
+    ok_add2, _ = pm.add_track_to_playlist("Рок", "Linkin Park - Numb", author="Tester")
+    assert ok_add2 is True
+    ok_rm_num, _ = pm.remove_track_from_playlist("Рок", "1")
+    assert ok_rm_num is True
+    assert pm.get_playlist("Рок")["tracks"] == ["Linkin Park - Numb"]
+    ok_rm_name, _ = pm.remove_track_from_playlist("Рок", "numb")
+    assert ok_rm_name is True
+    assert pm.get_playlist("Рок")["tracks"] == []
+
+
 def test_telemetry_alert_monitor_hysteresis_and_cooldown():
     from telemetry_alerts import TelemetryAlertMonitor
 
@@ -629,13 +641,13 @@ def test_system_doctor_github_updates_and_ui_views(monkeypatch, tmp_path):
         sd.urllib.request,
         "urlopen",
         lambda req, timeout=4.0: _FakeGhResp(
-            json.dumps({"tag_name": "v2.2.0", "html_url": "https://github.com/test/rel"}).encode("utf-8")
+            json.dumps({"tag_name": "v99.0.0", "html_url": "https://github.com/test/rel"}).encode("utf-8")
         ),
     )
     upd = sd.check_github_latest_release("inlaidmussel/NoiraLimai_Beta")
     assert upd["ok"] is True
     assert upd["update_available"] is True
-    assert upd["latest_version"] == "v2.2.0"
+    assert upd["latest_version"] == "v99.0.0"
 
     # AutomationHubView smoke (создание, гибкая настройка и сохранение профилей)
     cc_mgr = CustomCommandManager(tmp_path / "cc.json")
@@ -771,3 +783,69 @@ def test_clip_recorder_low_overhead_hw_pipeline_and_nonblocking_voice_caps(monke
     caps = vl.get_voice_capabilities(check_devices=False)
     assert isinstance(caps, dict)
     assert imported_heavy == []
+
+
+def test_v22_clip_native_wasapi_dual_pipe_and_clips_dir():
+    import clip_recorder as cr
+
+    assert cr.default_clips_output_dir() == cr.PROJECT_ROOT / "Clips"
+    assert cr.DEFAULT_CAPTURE_FPS == 20
+
+    ddagrab_args = cr._build_capture_input_args("ddagrab", fps=20)
+    assert any("ddagrab=framerate=20" in str(x) for x in ddagrab_args)
+    mf_args = dict(cr._ENCODER_CANDIDATES)["h264_mf"]
+    assert "-filter_threads" in mf_args
+    assert "-sws_flags" in mf_args and "neighbor" in mf_args
+
+    p1 = types.SimpleNamespace(
+        pipe_name=r"\\.\pipe\test_p1",
+        sample_fmt="f32le",
+        sample_rate=96000,
+        channels=8,
+        device_id="dev1",
+    )
+    cmd_single = []
+    cr._append_audio_args(cmd_single, p1, None)
+    assert "f32le" in cmd_single and "96000" in cmd_single and "8" in cmd_single
+    assert "1:a:0" in cmd_single
+
+    p2 = types.SimpleNamespace(
+        pipe_name=r"\\.\pipe\test_p2",
+        sample_fmt="f32le",
+        sample_rate=48000,
+        channels=2,
+        device_id="dev2",
+    )
+    cmd_dual = []
+    cr._append_audio_args(cmd_dual, p1, p2)
+    assert r"\\.\pipe\test_p1" in cmd_dual and r"\\.\pipe\test_p2" in cmd_dual
+    assert any("amix=inputs=2" in str(x) for x in cmd_dual)
+    assert "[aout]" in cmd_dual
+
+
+def test_v22_playlist_import_limit_150_and_spotify_oembed(monkeypatch):
+    import json
+    import playlist_manager as pm
+
+    tracks_payload = {
+        "playlist": {
+            "title": "Большой микс",
+            "tracks": [{"title": f"Song {i}", "artists": [{"name": "Artist"}]} for i in range(120)],
+        }
+    }
+    title, tracks = pm.parse_external_playlist_tracks(
+        "https://music.yandex.ru/playlists/e51ab041-7798-c358-9e51-e6bec49c3403",
+        raw_content=json.dumps(tracks_payload),
+    )
+    assert title == "Большой микс"
+    assert len(tracks) == 120
+
+    def _fake_fetch(url):
+        if "oembed" in url:
+            return json.dumps({"title": "Fallback Track"})
+        return "<html><body>no tracks</body></html>"
+
+    monkeypatch.setattr(pm, "_fetch_text_url", _fake_fetch)
+    sp_title, sp_tracks = pm.parse_external_playlist_tracks("https://open.spotify.com/track/abc123")
+    assert sp_title == "Fallback Track"
+    assert sp_tracks == ["Fallback Track"]

@@ -640,7 +640,8 @@ def test_input_mode_voice_short_vs_written_detailed_local_intents(monkeypatch, t
     assert "WM_CLOSE" in text_close["text"]
 
     # 4. Оффлайн fallback для общего вопроса без API ключа
-    monkeypatch.setattr(core, "process_query", core.process_query)
+    import backend_engine as _be
+    monkeypatch.setattr(_be.global_integrations_mgr, "get_gemini", lambda: {"enabled": False, "api_key": ""})
     voice_chat = core.process_query("расскажи что-нибудь интересное", gemini_api_key="", input_mode="voice")
     text_chat = core.process_query("расскажи что-нибудь интересное", gemini_api_key="", input_mode="text")
     assert voice_chat["intent"] == "GENERAL_CHAT"

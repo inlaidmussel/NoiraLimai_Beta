@@ -97,8 +97,11 @@ def test_status_pill_reflects_gemini_states_offscreen(monkeypatch, tmp_path):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     import app as assistant_app
+    from backend_engine import SettingsManager
     from shared.system_event_hub import global_event_hub
 
+    iso_settings = SettingsManager(config_path=tmp_path / "assistant_settings.json")
+    monkeypatch.setattr(assistant_app, "SettingsManager", lambda *a, **kw: iso_settings)
     monkeypatch.setattr(global_event_hub, "_system_log_file", tmp_path / "sys.log")
     monkeypatch.setattr(global_event_hub, "_file_handler", None)
     monkeypatch.setattr(global_event_hub, "_root_dir", tmp_path)

@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-CURRENT_VERSION = "2.1.0"
+CURRENT_VERSION = "3.0.0"
 DEFAULT_GITHUB_REPO = os.environ.get("NOIRA_GITHUB_REPO", "inlaidmussel/NoiraLimai_Beta").strip()
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -132,6 +132,19 @@ def run_system_health_audit(settings_mgr: Any = None) -> Dict[str, Any]:
     except Exception:
         dave_detail = "Проверьте python apply_dave_patch.py --check"
     checks.append({"name": "Патч Discord DAVE E2EE", "ok": dave_ok, "detail": dave_detail})
+
+    # 9. Локальная LLM «Limai» (опционально)
+    try:
+        from shared.local_llm import get_limai_status
+
+        l_st = get_limai_status()
+        checks.append({
+            "name": "Локальная LLM Limai (опционально)",
+            "ok": bool(l_st.get("ready")),
+            "detail": str(l_st.get("detail") or "Не установлена"),
+        })
+    except Exception as exc:
+        checks.append({"name": "Локальная LLM Limai (опционально)", "ok": False, "detail": str(exc)})
 
     passed = sum(1 for c in checks if c["ok"])
     return {

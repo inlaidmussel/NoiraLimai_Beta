@@ -20,7 +20,7 @@ from typing import Optional
 
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame,
-    QLineEdit, QSlider, QProgressBar, QStackedWidget,
+    QLineEdit, QSlider, QProgressBar, QStackedWidget, QPlainTextEdit,
     QCheckBox, QComboBox, QFileDialog, QSpinBox
 )
 from PySide6.QtCore import Qt, Signal, QTimer, QThread, QObject, QEvent
@@ -33,6 +33,14 @@ if _PROJECT_ROOT not in sys.path:
 from backend_engine import SettingsManager
 from config_manager import ConfigManager, global_config_mgr
 from live_console_widget import LiveConsolePanel
+from shared.local_llm import (
+    LIMAI_MODELS_CATALOG,
+    clear_llm_logs,
+    download_limai_model,
+    get_limai_status,
+    get_llm_logs,
+    install_llama_cpp_runtime,
+)
 from shared.local_xtts import SOFT_XTTS_VOICES, global_xtts_client, list_available_voices, resolve_xtts_config
 from shared.system_event_hub import emit_event, emit_probe
 from shared.wake_phrase import NOIRA_MODEL_ID, is_noira_wake_model
@@ -272,6 +280,109 @@ class _NoWheelUnlessFocusedFilter(QObject):
         return False
 
 
+class LimaiDownloadWorker(QThread):
+    progress_signal = Signal(int, str)
+    finished_signal = Signal(bool, str)
+
+    def __init__(self, model_key: str, parent=None) -> None:
+        super().__init__(parent)
+        self.model_key = model_key
+
+    def run(self) -> None:
+        ok_rt, msg_rt = install_llama_cpp_runtime(
+            prefer_cuda=True,
+            progress_cb=lambda pct, txt: self.progress_signal.emit(max(1, pct // 2), txt),
+        )
+        if not ok_rt:
+            self.finished_signal.emit(False, msg_rt)
+            return
+        ok_m, msg_m, _path = download_limai_model(
+            model_key=self.model_key,
+            progress_cb=lambda pct, txt: self.progress_signal.emit(50 + pct // 2, txt),
+        )
+        self.finished_signal.emit(ok_m, msg_m)
+
+
+class LlmLogsConsoleWidget(QWidget):
+    """Вкладка консоли логов LLM (Limai / Gemini): промпты, CPU/GPU, мс, tok/s, намерения и ошибки."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        info = QLabel("🧠 Журнал обращений к LLM (Limai 1–3B и Google Gemini API): промпт, CPU/GPU, время, скорость, намерение и ошибки")
+        info.setStyleSheet("color: #CBD5E1; font-size: 12px; font-weight: 600; background: transparent;")
+        top.addWidget(info, 1)
+
+        btn_css = """
+            QPushButton {
+                background-color: #161826;
+                border: 1px solid #2A2E46;
+                border-radius: 8px;
+                color: #E2E8F0;
+                font-size: 11px;
+                font-weight: 600;
+                padding: 5px 12px;
+            }
+            QPushButton:hover { border-color: #7C3AED; color: #FFFFFF; }
+        """
+        ref_btn = QPushButton("↻ Обновить")
+        ref_btn.setCursor(Qt.PointingHandCursor)
+        ref_btn.setStyleSheet(btn_css)
+        ref_btn.clicked.connect(self.refresh_logs)
+        top.addWidget(ref_btn)
+
+        clr_btn = QPushButton("🗑 Очистить")
+        clr_btn.setCursor(Qt.PointingHandCursor)
+        clr_btn.setStyleSheet(btn_css)
+        clr_btn.clicked.connect(self._clear_all)
+        top.addWidget(clr_btn)
+        lay.addLayout(top)
+
+        self.view_edit = QPlainTextEdit()
+        self.view_edit.setReadOnly(True)
+        self.view_edit.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #07090F;
+                border: 1px solid #23273E;
+                border-radius: 12px;
+                color: #E2E8F0;
+                font-family: 'JetBrains Mono', 'Consolas', monospace;
+                font-size: 12px;
+                padding: 10px;
+            }
+        """)
+        lay.addWidget(self.view_edit, 1)
+        self.refresh_logs()
+
+    def refresh_logs(self) -> None:
+        logs = get_llm_logs(limit=250)
+        if not logs:
+            self.view_edit.setPlainText("Логи LLM пока пусты — локальные команды работают напрямую без нагрузки на ИИ (0 мс).")
+            return
+        lines = []
+        for it in logs:
+            speed = f" | {it.get('tokens_per_sec', 0)} tok/s" if it.get("tokens_per_sec") else ""
+            row = (
+                f"[{it.get('timestamp')}] [{it.get('engine')} | {it.get('device')} | {it.get('model')}] "
+                f"{it.get('intent')} • {it.get('elapsed_ms')} мс{speed} • {it.get('status').upper()}\n"
+                f"  Prompt : {it.get('prompt_preview')}\n"
+            )
+            if it.get("response_preview"):
+                row += f"  Answer : {it.get('response_preview')}\n"
+            if it.get("error"):
+                row += f"  ERROR  : {it.get('error')}\n"
+            lines.append(row)
+        self.view_edit.setPlainText("\n".join(lines))
+
+    def _clear_all(self) -> None:
+        clear_llm_logs()
+        self.refresh_logs()
+
+
 # =============================================================================
 # Основной экран: SettingsMainView
 # =============================================================================
@@ -285,6 +396,7 @@ class SettingsMainView(QWidget):
     voice_settings_changed = Signal(dict)
     tts_settings_changed = Signal(dict)
     v21_automation_changed = Signal(dict)
+    ai_engine_changed = Signal(str)
 
     def __init__(
         self,
@@ -398,6 +510,13 @@ class SettingsMainView(QWidget):
         self.tab_console_btn.setFixedHeight(36)
         self.tab_console_btn.clicked.connect(lambda: self._switch_tab(1))
         tabs_bar.addWidget(self.tab_console_btn)
+
+        self.tab_llm_logs_btn = QPushButton("🧠 Логи LLM (Limai / Gemini)")
+        self.tab_llm_logs_btn.setObjectName("SettingsTabLlmLogsBtn")
+        self.tab_llm_logs_btn.setCursor(Qt.PointingHandCursor)
+        self.tab_llm_logs_btn.setFixedHeight(34)
+        self.tab_llm_logs_btn.clicked.connect(lambda: self._switch_tab(2))
+        tabs_bar.addWidget(self.tab_llm_logs_btn)
 
         tabs_bar.addStretch()
         root_layout.addLayout(tabs_bar)
@@ -746,14 +865,15 @@ class SettingsMainView(QWidget):
         self.card_voice = self._build_voice_card()
         cards_layout.addWidget(self.card_voice)
 
-        # ---------------------------------------------------------------------
-        # КАРТОЧКА 3.5: Автоматизация v2.1 (Клипы, Алерты и Доктор системы)
-        # ---------------------------------------------------------------------
+        # КАРТОЧКА 3.5: Автоматизация (Клипы, Алерты и Доктор системы)
         self.card_v21 = self._build_v21_automation_card()
         cards_layout.addWidget(self.card_v21)
 
-        # ---------------------------------------------------------------------
-        # КАРТОЧКА 4: База знаний и FAQ (Все настройки, интеграции и возможности)
+        # КАРТОЧКА 3.7: Локальная LLM Limai и выбор ИИ-движка (v3.0)
+        self.card_limai = self._build_limai_card()
+        cards_layout.addWidget(self.card_limai)
+
+        # КАРТОЧКА 4: База знаний и FAQ (v3.0)
         # ---------------------------------------------------------------------
         self.card_faq = self._build_faq_card()
         cards_layout.addWidget(self.card_faq)
@@ -837,6 +957,12 @@ class SettingsMainView(QWidget):
         self.live_console = LiveConsolePanel(self, defer_initial_poll=self._defer_device_scan)
         self.live_console.error_count_changed.connect(self._on_console_error_count_changed)
         self.tab_stack.addWidget(self.live_console)
+
+        # ---------------------------------------------------------------------
+        # 5. Вкладка 3: Консоль логов LLM (Limai / Gemini)
+        # ---------------------------------------------------------------------
+        self.llm_logs_console = LlmLogsConsoleWidget(self)
+        self.tab_stack.addWidget(self.llm_logs_console)
         self._switch_tab(0)
 
     def _build_card_frame(self) -> QFrame:
@@ -1359,7 +1485,7 @@ class SettingsMainView(QWidget):
         card_layout.setContentsMargins(18, 16, 18, 16)
         card_layout.setSpacing(12)
 
-        hdr = QLabel("3.5 Автоматизация v2.1: Клипы-откаты, Алерты ПК и Доктор системы")
+        hdr = QLabel("3.5 Автоматизация: Клипы-откаты, Алерты ПК и Доктор системы")
         hdr.setStyleSheet("color: #ffffff; font-size: 14px; font-weight: 700; background: transparent;")
         card_layout.addWidget(hdr)
 
@@ -1482,6 +1608,168 @@ class SettingsMainView(QWidget):
             QTimer.singleShot(0, lambda: self.toast_requested.emit("Обновления GitHub", msg, SVG_INFO))
 
         threading.Thread(target=_bg, daemon=True, name="GitHubUpdateCheck").start()
+
+    # =========================================================================
+    # Карточка 3.7: Локальная LLM «Limai» и выбор ИИ-движка (v3.0)
+    # =========================================================================
+    def _build_limai_card(self) -> QFrame:
+        card = self._build_card_frame()
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        t_box = QVBoxLayout()
+        t_box.setSpacing(2)
+        title = QLabel("3.7. ИИ-движок: Локальная LLM «Limai» (1–3B) или Google Gemini API")
+        title.setStyleSheet("color: #ffffff; font-size: 14px; font-weight: 700; background: transparent;")
+        sub = QLabel(
+            "Локальные быстрые команды выполняются мгновенно (0% нагрузки). "
+            "Limai включается только для сложных формулировок, работы с файлами и свободного общения с автобалансировкой CPU / GPU."
+        )
+        sub.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
+        sub.setWordWrap(True)
+        t_box.addWidget(title)
+        t_box.addWidget(sub)
+        hdr.addLayout(t_box, 1)
+        card_layout.addLayout(hdr)
+
+        combo_css = """
+            QComboBox {
+                background-color: #131422;
+                border: 1px solid #282c4a;
+                border-radius: 8px;
+                color: #f1f5f9;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #131422;
+                color: #f1f5f9;
+                selection-background-color: #7C3AED;
+            }
+        """
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
+        e_lbl = QLabel("Активный ИИ-движок:")
+        e_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+        self.ai_engine_combo = QComboBox()
+        self.ai_engine_combo.setStyleSheet(combo_css)
+        self.ai_engine_combo.addItem("🧠 Limai (Локальная Qwen2.5 1–3B)", "limai")
+        self.ai_engine_combo.addItem("✨ Google Gemini API (Облако)", "gemini")
+        row1.addWidget(e_lbl)
+        row1.addWidget(self.ai_engine_combo, 1)
+
+        m_lbl = QLabel("Модель Limai:")
+        m_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+        self.limai_model_combo = QComboBox()
+        self.limai_model_combo.setStyleSheet(combo_css)
+        for mk, meta in LIMAI_MODELS_CATALOG.items():
+            self.limai_model_combo.addItem(f"{meta['name']} (~{meta['size_gb']} ГБ)", mk)
+        row1.addWidget(m_lbl)
+        row1.addWidget(self.limai_model_combo, 1)
+
+        d_lbl = QLabel("CPU / GPU баланс:")
+        d_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; background: transparent;")
+        self.limai_device_combo = QComboBox()
+        self.limai_device_combo.setStyleSheet(combo_css)
+        self.limai_device_combo.addItem("⚖️ Автобаланс (CPU ↔ GPU)", "auto")
+        self.limai_device_combo.addItem("🎮 Всегда GPU (CUDA)", "gpu")
+        self.limai_device_combo.addItem("💻 Всегда CPU", "cpu")
+        row1.addWidget(d_lbl)
+        row1.addWidget(self.limai_device_combo)
+        card_layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
+        self.limai_status_lbl = QLabel("Проверка локальной модели Limai...")
+        self.limai_status_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
+        self.limai_status_lbl.setWordWrap(True)
+        row2.addWidget(self.limai_status_lbl, 1)
+
+        btn_css = """
+            QPushButton {
+                background-color: #161622;
+                border: 1px solid #2a2a3e;
+                border-radius: 8px;
+                color: #cbd5e1;
+                font-size: 12px;
+                font-weight: 600;
+                padding: 6px 12px;
+            }
+            QPushButton:hover { border-color: #8b5cf6; color: #ffffff; }
+        """
+        self.limai_dl_btn = QPushButton("⬇ Установить Limai (модель + движок)")
+        self.limai_dl_btn.setCursor(Qt.PointingHandCursor)
+        self.limai_dl_btn.setStyleSheet(btn_css)
+        self.limai_dl_btn.clicked.connect(self._start_limai_download)
+        row2.addWidget(self.limai_dl_btn)
+
+        self.limai_logs_btn = QPushButton("🧠 Консоль логов LLM")
+        self.limai_logs_btn.setCursor(Qt.PointingHandCursor)
+        self.limai_logs_btn.setStyleSheet(btn_css)
+        self.limai_logs_btn.clicked.connect(lambda: self._switch_tab(2))
+        row2.addWidget(self.limai_logs_btn)
+        card_layout.addLayout(row2)
+
+        self.limai_dl_bar = QProgressBar()
+        self.limai_dl_bar.setFixedHeight(7)
+        self.limai_dl_bar.setRange(0, 100)
+        self.limai_dl_bar.setValue(0)
+        self.limai_dl_bar.setVisible(False)
+        self.limai_dl_bar.setTextVisible(False)
+        self.limai_dl_bar.setStyleSheet("""
+            QProgressBar { background-color: #090B11; border: 1px solid #23273B; border-radius: 4px; }
+            QProgressBar::chunk { background-color: #8B5CF6; border-radius: 3px; }
+        """)
+        card_layout.addWidget(self.limai_dl_bar)
+
+        self._limai_dl_worker: Optional[LimaiDownloadWorker] = None
+        return card
+
+    def sync_ai_engine_selector(self, engine: str) -> None:
+        if hasattr(self, "ai_engine_combo"):
+            idx = self.ai_engine_combo.findData(engine)
+            if idx >= 0:
+                self.ai_engine_combo.blockSignals(True)
+                self.ai_engine_combo.setCurrentIndex(idx)
+                self.ai_engine_combo.blockSignals(False)
+
+    def _refresh_limai_status_banner(self) -> None:
+        if not hasattr(self, "limai_status_lbl"):
+            return
+        try:
+            mk = str(self.limai_model_combo.currentData() or "qwen2.5-3b-q4_k_m")
+            st = get_limai_status(preferred_key=mk)
+            col = "#34D399" if st["ready"] else ("#FBBF24" if st["state"] in ("no_model", "no_runtime") else "#F87171")
+            self.limai_status_lbl.setText(st["detail"])
+            self.limai_status_lbl.setStyleSheet(f"color: {col}; font-size: 11px; font-weight: 600; background: transparent;")
+        except Exception as exc:
+            self.limai_status_lbl.setText(f"Ошибка проверки Limai: {exc}")
+
+    def _start_limai_download(self) -> None:
+        if self._limai_dl_worker is not None and self._limai_dl_worker.isRunning():
+            return
+        mk = str(self.limai_model_combo.currentData() or "qwen2.5-3b-q4_k_m")
+        self.limai_dl_btn.setEnabled(False)
+        self.limai_dl_bar.setVisible(True)
+        self.limai_dl_bar.setValue(2)
+        self._limai_dl_worker = LimaiDownloadWorker(mk, parent=self)
+        self._limai_dl_worker.progress_signal.connect(self._on_limai_dl_progress)
+        self._limai_dl_worker.finished_signal.connect(self._on_limai_dl_finished)
+        self._limai_dl_worker.start()
+
+    def _on_limai_dl_progress(self, pct: int, txt: str) -> None:
+        self.limai_dl_bar.setValue(max(0, min(100, pct)))
+        self.limai_status_lbl.setText(txt)
+
+    def _on_limai_dl_finished(self, ok: bool, msg: str) -> None:
+        self.limai_dl_btn.setEnabled(True)
+        self.limai_dl_bar.setVisible(False)
+        self._refresh_limai_status_banner()
+        self.toast_requested.emit("Локальная LLM Limai", msg, SVG_CHECK if ok else SVG_INFO)
 
     def _update_voice_slider_labels(self):
         self.wake_threshold_val_lbl.setText(f"{self.wake_threshold_slider.value() / 100.0:.2f}")
@@ -1670,6 +1958,16 @@ class SettingsMainView(QWidget):
         self.alert_gpu_spin.setValue(int(v21_cfg.get("alert_gpu_temp_c", 85)))
         self.alert_disk_spin.setValue(int(v21_cfg.get("alert_disk_free_gb", 10)))
 
+        ai_cfg = self.settings_mgr.get_ai_settings()
+        if hasattr(self, "ai_engine_combo"):
+            ai_idx = self.ai_engine_combo.findData(str(ai_cfg.get("ai_engine") or "gemini"))
+            self.ai_engine_combo.setCurrentIndex(ai_idx if ai_idx >= 0 else 1)
+            mk_idx = self.limai_model_combo.findData(str(ai_cfg.get("limai_model_key") or "qwen2.5-3b-q4_k_m"))
+            self.limai_model_combo.setCurrentIndex(mk_idx if mk_idx >= 0 else 0)
+            ld_idx = self.limai_device_combo.findData(str(ai_cfg.get("limai_device_mode") or "auto"))
+            self.limai_device_combo.setCurrentIndex(ld_idx if ld_idx >= 0 else 0)
+            self._refresh_limai_status_banner()
+
         self._update_voice_slider_labels()
         saved_mic_idx = voice_cfg.get("input_device_index")
         if skip_device_scan:
@@ -1693,9 +1991,11 @@ class SettingsMainView(QWidget):
         self._update_live_ram()
         if hasattr(self, "live_console"):
             self.live_console.refresh_now()
+        if hasattr(self, "llm_logs_console"):
+            self.llm_logs_console.refresh_logs()
 
     def _switch_tab(self, idx: int):
-        """Переключает вкладки настроек («Параметры и FAQ» / «Live-консоль»)."""
+        """Переключает вкладки настроек («Параметры и FAQ» / «Live-консоль» / «Логи LLM»)."""
         self.tab_stack.setCurrentIndex(idx)
         active_css = """
             QPushButton {
@@ -1742,8 +2042,12 @@ class SettingsMainView(QWidget):
         """
         self.tab_params_btn.setStyleSheet(active_css if idx == 0 else idle_css)
         self.tab_console_btn.setStyleSheet(active_css if idx == 1 else console_idle_css)
+        if hasattr(self, "tab_llm_logs_btn"):
+            self.tab_llm_logs_btn.setStyleSheet(active_css if idx == 2 else idle_css)
         if idx == 1 and hasattr(self, "live_console"):
             self.live_console.refresh_now()
+        if idx == 2 and hasattr(self, "llm_logs_console"):
+            self.llm_logs_console.refresh_logs()
 
     def switch_to_console(self):
         """Публичный метод для быстрого перехода на Live-консоль."""
@@ -1890,8 +2194,17 @@ class SettingsMainView(QWidget):
             alert_gpu_temp_c=int(self.alert_gpu_spin.value()),
             alert_disk_free_gb=int(self.alert_disk_spin.value()),
         )
+        ok_ai = True
+        if hasattr(self, "ai_engine_combo"):
+            ai_eng = str(self.ai_engine_combo.currentData() or "gemini")
+            ok_ai = self.settings_mgr.update_ai_settings(
+                ai_engine=ai_eng,
+                limai_model_key=str(self.limai_model_combo.currentData() or "qwen2.5-3b-q4_k_m"),
+                limai_device_mode=str(self.limai_device_combo.currentData() or "auto"),
+            )
+            self.ai_engine_changed.emit(ai_eng)
 
-        if ok_cfg and ok_tg_client and ok_voice and ok_tts and ok_stt and ok_v21:
+        if ok_cfg and ok_tg_client and ok_voice and ok_tts and ok_stt and ok_v21 and ok_ai:
             voice_payload = self.settings_mgr.get_voice_settings()
             tts_payload = self.settings_mgr.get_tts_settings()
             v21_payload = self.settings_mgr.get_v21_automation_settings()
@@ -1945,6 +2258,10 @@ class SettingsMainView(QWidget):
         self.alert_cpu_spin.setValue(85)
         self.alert_gpu_spin.setValue(85)
         self.alert_disk_spin.setValue(10)
+        if hasattr(self, "ai_engine_combo"):
+            self.ai_engine_combo.setCurrentIndex(1)
+            self.limai_model_combo.setCurrentIndex(0)
+            self.limai_device_combo.setCurrentIndex(0)
         self._refresh_voice_devices(selected_index=None)
         self._update_voice_slider_labels()
         self.save_settings()
@@ -1968,9 +2285,9 @@ class SettingsMainView(QWidget):
 
         t_box = QVBoxLayout()
         t_box.setSpacing(2)
-        title_lbl = QLabel("4. База знаний и FAQ (Все настройки, интеграции и возможности)")
+        title_lbl = QLabel("4. База знаний и FAQ (NoiraLimai v3.0 — все функции и инструкции)")
         title_lbl.setStyleSheet("color: #ffffff; font-size: 14px; font-weight: 700; background: transparent;")
-        sub_lbl = QLabel("Подробный интерактивный справочник по всем функциям NoiraLimai: настройки, подключение сервисов и команды")
+        sub_lbl = QLabel("Обновлённый интерактивный справочник по версиям 2.0, 2.1, 2.2 и 3.0: Limai LLM, голос, клипы, YouTube, MP3-плеер и утилиты")
         sub_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
         t_box.addWidget(title_lbl)
         t_box.addWidget(sub_lbl)
@@ -2053,7 +2370,7 @@ class SettingsMainView(QWidget):
         self.faq_search_input.textChanged.connect(self._filter_faq)
         search_row.addWidget(self.faq_search_input, 1)
 
-        self.faq_counter_lbl = QLabel("Показано: 19 из 19")
+        self.faq_counter_lbl = QLabel("Показано: 24 из 24")
         self.faq_counter_lbl.setStyleSheet("color: #818cf8; font-size: 11px; font-weight: 700; background: transparent; padding: 0 4px;")
         search_row.addWidget(self.faq_counter_lbl)
 
@@ -2064,11 +2381,11 @@ class SettingsMainView(QWidget):
         cat_row.setSpacing(8)
 
         categories = [
-            ("all", "🔘 Все разделы (19)"),
-            ("settings", "⚙️ Настройки (5)"),
-            ("integrations", "🔗 Интеграции (8)"),
-            ("features", "⚡ Возможности (5)"),
-            ("security", "🛡️ Безопасность (1)")
+            ("all", "🔘 Все разделы (24)"),
+            ("settings", "⚙️ ИИ и Настройки (7)"),
+            ("features", "⚡ Возможности v3.0 (9)"),
+            ("integrations", "🔗 Интеграции (6)"),
+            ("security", "🛡️ Безопасность (2)")
         ]
 
         for cat_key, cat_label in categories:
@@ -2116,175 +2433,191 @@ class SettingsMainView(QWidget):
         self.faq_container_layout.setSpacing(8)
 
         faq_data = [
-            # 1. Настройки системы (settings)
+            # 1. ИИ-движок и Настройки (settings — 7)
             (
-                "settings", "Настройки", "168, 85, 247",
-                "📍 Местоположение: для чего нужен город и как работает автоопределение?",
-                "<b>📌 Назначение параметра «Город»:</b><br>"
-                "• <b>Погода и температура:</b> Используется погодным модулем Open-Meteo для вывода точной уличной температуры, осадков и прогноза в виджетах NoiraLimai.<br>"
-                "• <b>Контекст ИИ-ассистента:</b> Когда вы спрашиваете в чате <i>«Какая погода?»</i>, <i>«Что надеть?»</i> или <i>«Который час?»</i>, ИИ-движок использует указанный город.<br>"
-                "• <b>Автоопределение по IP:</b> Кнопка <b>«📍 Определить автоматически»</b> отправляет быстрый фоновый запрос к надежным геолокационным сервисам (ip-api.com / ipinfo.io) без зависания интерфейса и подставляет ваш город на русском языке.<br>"
-                "• <b>Ручной ввод:</b> Вы можете ввести любой населенный пункт вручную (например: <i>Москва, Санкт-Петербург, Новосибирск, Казань, Дубай, Токио</i>) и нажать <i>«Сохранить изменения»</i>."
+                "settings", "ИИ и Настройки", "168, 85, 247",
+                "🧠 Локальная LLM «Limai» (1–3B) vs Google Gemini API: как работает переключатель?",
+                "<b>🧠 Лёгкий помощник, не грузящий ПК:</b><br>"
+                "• <b>Переключатель в шапке:</b> В верхней панели рядом со статусом можно в 1 клик переключиться между локальной моделью <code>Limai (Qwen2.5-3B / 1.5B)</code> и облачным <code>Google Gemini API</code>.<br>"
+                "• <b>Маршрутизация команд:</b> Сначала NoiraLimai проверяет быстрые локальные команды и пользовательские макросы (0 мс, 0% нагрузки на нейросеть). Только если точная команда не найдена, запрос идёт к активной LLM — она сопоставляет фразу со списком команд ПК или отвечает сама как собеседник.<br>"
+                "• <b>Генерация речи:</b> Ответы Limai сразу передаются в голосовой синтез Ноиры (<code>XTTS-v2</code> / <code>Edge-TTS</code>) в кратком женском разговорном стиле."
             ),
             (
-                "settings", "Настройки", "168, 85, 247",
-                "🧠 Лимит оперативной памяти (ОЗУ): как работает слайдер и какой пресет выбрать?",
-                "<b>🧠 Контроль потребления памяти:</b><br>"
-                "• <b>Как работает слайдер:</b> Вы задаете максимальный объем оперативной памяти (от 512 до 8192 МБ), который NoiraLimai может использовать для кэша и фоновых задач.<br>"
-                "• <b>Автоматический сброс:</b> Встроенный фоновый таймер psutil в реальном времени мониторит память процесса. Если лимит превышен, NoiraLimai принудительно вызывает сборщик мусора Python и сбрасывает рабочий набор Windows (<code>EmptyWorkingSet</code>), предотвращая утечки памяти.<br>"
-                "• <b>Рекомендуемые пресеты:</b><br>"
-                "&nbsp;&nbsp;— <code>512 МБ (Эко)</code>: для слабых ноутбуков или максимального FPS в киберспортивных играх (CS2, Valorant).<br>"
-                "&nbsp;&nbsp;— <code>1 ГБ / 2 ГБ (Стандарт)</code>: оптимальный баланс между скоростью работы интерфейса и экономией ресурсов.<br>"
-                "&nbsp;&nbsp;— <code>4 ГБ / 8 ГБ (Максимум)</code>: для интенсивной работы с большими логами, историей и локальными нейросетями."
+                "settings", "ИИ и Настройки", "168, 85, 247",
+                "⚖️ Умная балансировка CPU / GPU для Limai и вкладка «Логи LLM»",
+                "<b>⚖️ Динамическое распределение нагрузки:</b><br>"
+                "• Перед обработкой запроса Limai оценивает загрузку процессора (<code>psutil</code>) и видеокарты + свободной VRAM (<code>nvidia-smi / pynvml</code>).<br>"
+                "• Если вы играете и <b>GPU занят (&ge;60%)</b>, модель автоматически переводится на <b>CPU</b>, чтобы не забирать FPS. Если CPU нагружен, а видеокарта простаивает (и свободно достаточно VRAM), слои выгружаются на <b>CUDA GPU</b>.<br>"
+                "• <b>Консоль логов LLM:</b> В «Настройках» (вкладка <i>«🧠 Логи LLM (Limai / Gemini)»</i> или фильтр в Live-консоли) отображаются все промпты, выбранное устройство (<code>CPU</code> / <code>GPU</code>), задержка в мс, скорость (ток/сек), распознанное намерение и ошибки."
             ),
             (
-                "settings", "Настройки", "168, 85, 247",
-                "🚀 Влияет ли NoiraLimai на FPS в играх (CS2, Dota 2) и отбирает ли ресурсы?",
-                "<b>🚀 Нулевое влияние на игровой процесс:</b><br>"
-                "• <b>Менее 0.1% CPU в простое:</b> Фоновые службы используют системные таймеры и событийно-ориентированную модель, не нагружая процессор и видеокарту.<br>"
-                "• <b>Бесшумный захват экрана:</b> Модули скриншотов (<code>!screen</code>) и записи клипов (<code>!clip</code>) используют аппаратную библиотеку <code>mss</code> и FFmpeg, не вызывая подвисаний, мерцания курсора и не сворачивая полноэкранные игры.<br>"
-                "• <b>Приоритет игровых процессов:</b> NoiraLimai автоматически уступает ресурсы при запуске тяжелых 3D-приложений."
+                "settings", "ИИ и Настройки", "168, 85, 247",
+                "📂 Работа с файлами ПК через Limai (поиск, чтение, создание заметок)",
+                "<b>📂 Файловые инструменты помощника:</b><br>"
+                "• Limai умеет искать файлы на Рабочем столе, в Документах и Загрузках, читать текстовые файлы и создавать/дополнять заметки на Рабочем столе.<br>"
+                "• Например: <i>«Найди мой файл отчёта»</i>, <i>«Прочитай todo_list.txt и перескажи кратко»</i> или <i>«Создай на рабочем столе файл идеи.txt со списком фильмов»</i>."
             ),
             (
-                "settings", "Настройки", "168, 85, 247",
-                "⚡ Автозагрузка лаунчера: как NoiraLimai запускается вместе с Windows?",
-                "<b>⚡ Автозапуск в Windows:</b><br>"
-                "• <b>Системный реестр:</b> Приложение регистрирует команду запуска в ветке <code>HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run</code> под именем <code>NoiraLimai</code>.<br>"
-                "• <b>Тихий запуск:</b> Процесс стартует через лаунчер <code>NoiraLimai.exe</code> с вызовом <code>pythonw.exe</code>, поэтому при старте Windows на экране не мелькают черные окна консоли.<br>"
-                "• <b>Управление:</b> Настроить автозапуск можно как в настройках системы, так и через ярлык в папке Автозагрузка."
+                "settings", "ИИ и Настройки", "168, 85, 247",
+                "🎙️ Голосовой режим Hands-Free: Silero VAD, Faster-Whisper и клонирование голоса XTTS-v2",
+                "<b>🎙️ Полностью автономный голос Ноиры:</b><br>"
+                "• <b>Активация по слову:</b> Скажите <i>«Ноира ...»</i> (локальный wake-word openWakeWord + речевой детектор Silero VAD автоматически отделяет речь от фонового шума).<br>"
+                "• <b>Офлайн-распознавание (STT):</b> Использует <code>Faster-Whisper</code> (tiny/base/small) локально на вашем ПК.<br>"
+                "• <b>Озвучка и свой голос (TTS):</b> Поддерживает <code>Coqui XTTS-v2</code> (с ускорением GPU и клонированием любого .wav образца из папки voices), быстрый <code>Edge-TTS</code> и системный SAPI. Озвучку можно мгновенно отключать кнопкой в шапке."
             ),
             (
-                "settings", "Настройки", "168, 85, 247",
-                "↺ Как вернуть параметры к заводским значениям («Сбросить настройки»)?",
-                "<b>↺ Сброс параметров:</b><br>"
-                "• Кнопка <b>«↺ Сбросить настройки»</b> в нижней панели действий моментально возвращает проверенные по умолчанию параметры:<br>"
-                "&nbsp;&nbsp;— Город сбрасывается на <code>Москва</code>.<br>"
-                "&nbsp;&nbsp;— Лимит оперативной памяти устанавливается на безопасный стандарт <code>2048 МБ</code>.<br>"
-                "• Чтобы зафиксировать сброс в файле <code>config.json</code>, нажмите <b>«💾 Сохранить изменения»</b>."
-            ),
-
-            # 2. Интеграции и аккаунты (integrations)
-            (
-                "integrations", "Интеграции", "56, 189, 248",
-                "🤖 Telegram-аккаунт-бот (Управление ПК): зачем нужен 2-й аккаунт и мастер-пароль?",
-                "<b>🤖 Принцип работы Telegram-бота:</b><br>"
-                "• <b>Почему нужен отдельный (второй) аккаунт:</b> Бот запускается на вашем ПК от лица выделенного Telegram-номера. Это позволяет вам с вашего основного телефона писать боту в обычный личный диалог, как живому собеседнику.<br>"
-                "• <b>Мастер-пароль безопасности:</b> Доступ к выполнению команд блокируется мастер-паролем. Даже если кто-то узнает логин вашего бота, без ввода пароля он не сможет выполнить ни одной команды.<br>"
-                "• <b>Удобство:</b> Вы можете управлять домашним ПК из метро, с работы, учебы или на улице через привычный Telegram."
+                "settings", "ИИ и Настройки", "168, 85, 247",
+                "🧠 Лимит ОЗУ и нулевое влияние на FPS в играх",
+                "<b>🧠 Контроль памяти и игровой приоритет:</b><br>"
+                "• Слайдер лимита ОЗУ (512–8192 МБ) отслеживает потребление процесса и при превышении вызывает сборщик мусора + <code>EmptyWorkingSet</code>.<br>"
+                "• В простое NoiraLimai потребляет менее 0.1% CPU и автоматически уступает GPU/приоритет запущенным играм."
             ),
             (
-                "integrations", "Интеграции", "56, 189, 248",
-                "📱 Какие команды умеет выполнять Telegram-бот управления компьютером (30+ команд)?",
-                "<b>📱 30+ команд управления ПК со смартфона:</b><br>"
-                "• <b>Скриншоты и мониторинг:</b> <code>Скриншот</code> (фото обоих экранов), <code>Статус</code> (загрузка CPU/GPU/RAM, температура, активное окно, игра).<br>"
-                "• <b>Управление программами:</b> <code>Открой Chrome</code>, <code>Открой Steam</code>, <code>Закрой Discord</code>, <code>Список процессов</code>.<br>"
-                "• <b>Громкость и звук:</b> <code>Громкость 50</code>, <code>Без звука</code>, <code>Включи звук</code>.<br>"
-                "• <b>Питание и безопасность:</b> <code>Заблокируй экран</code> (Win+L), <code>Спящий режим</code>, <code>Выключи ПК</code>, <code>Перезагрузка</code>.<br>"
-                "• <b>Двусторонний мост:</b> Сообщения из Telegram могут автоматически транслироваться в диалоговое окно NoiraLimai на мониторе ПК."
+                "settings", "ИИ и Настройки", "168, 85, 247",
+                "📍 Город (погода по IP), температурные алерты и «Доктор системы»",
+                "<b>🩺 Диагностика и алерты v2.1–3.0:</b><br>"
+                "• <b>Погода:</b> Кнопка <i>«📍 Определить автоматически»</i> подставляет ваш город для Open-Meteo и ИИ-ассистента.<br>"
+                "• <b>Температурные алерты:</b> Фоновый монитор предупредит, если температура CPU/GPU превысит заданный порог или на диске C: останется мало места.<br>"
+                "• <b>Доктор системы:</b> В 1 клик проверяет FFmpeg, голосовой движок, локальную LLM Limai, Gemini API, Telegram и Discord, а также наличие свежих релизов на GitHub."
             ),
             (
-                "integrations", "Интеграции", "56, 189, 248",
-                "✉️ Почта Gmail: безопасна ли проверка писем и видны ли они как прочитанные?",
-                "<b>✉️ Безопасность почтового мониторинга:</b><br>"
-                "• <b>Режим RFC822.PEEK:</b> NoiraLimai считывает заголовки и тело писем в безопасном режиме предварительного просмотра. Ваши письма <b>НЕ помечаются как прочитанные</b> и остаются непрочитанными в вашем телефоне и веб-версии Gmail.<br>"
-                "• <b>Куда приходят уведомления:</b> При поступлении нового письма NoiraLimai мгновенно выводит уведомление в диалоговое окно на ПК с фирменным звуковым сигналом, а также пересылает отправителя и тему в Telegram владельцу.<br>"
-                "• <b>Интервалы проверки:</b> На выбор доступны интервалы: 5, 15, 30 или 60 минут."
-            ),
-            (
-                "integrations", "Интеграции", "56, 189, 248",
-                "🔑 Как настроить пароль приложения Gmail (App Password) для NoiraLimai?",
-                "<b>🔑 Инструкция генерации пароля приложения Google:</b><br>"
-                "1. Перейдите в <code>myaccount.google.com/security</code> и убедитесь, что включена <b>2-этапная аутентификация (2FA)</b>.<br>"
-                "2. Откройте прямую ссылку генератора: <code>myaccount.google.com/apppasswords</code>.<br>"
-                "3. В поле названия введите <b>NoiraLimai</b> и нажмите «Создать».<br>"
-                "4. Скопируйте появившийся 16-значный код (без пробелов) и вставьте в поле пароля в карточке Gmail меню «Интеграции».<br>"
-                "5. Нажмите <b>«✉️ Проверить подключение»</b> $\rightarrow$ <b>«💾 Сохранить Gmail»</b>."
-            ),
-            (
-                "integrations", "Интеграции", "56, 189, 248",
-                "🎮 Discord-бот: какие возможности есть (музыка, захват экрана, стрим, ИИ)?",
-                "<b>🎮 Возможности автономного Discord-бота NoiraLimai:</b><br>"
-                "• <b>Музыка в Voice-каналах:</b> <code>!play [название/ссылка]</code> (YouTube, SoundCloud, радио), <code>!pause</code>, <code>!resume</code>, <code>!skip</code>, <code>!stop</code>, <code>!queue</code>, <code>!volume 0-100</code>.<br>"
-                "• <b>Захват экрана:</b> <code>!screen</code> (мгновенный бесшумный скриншот экрана/игры в чат), <code>!clip [3-15]</code> (запись MP4-видеоролика экрана).<br>"
-                "• <b>Прямой стрим экрана:</b> <code>!livestream</code> (запуск MJPEG веб-трансляции до 30 FPS для браузера), <code>!stopstream</code>.<br>"
-                "• <b>Диалог с ИИ:</b> <code>!chat [вопрос]</code> (ответ ИИ-ядра NoiraLimai прямо в канале), <code>!say [текст]</code> (озвучка голосом через колонки ПК), <code>!status</code> (нагрузка железа и пинг)."
-            ),
-            (
-                "integrations", "Интеграции", "56, 189, 248",
-                "🛠️ Как подключить Discord-бота: Developer Portal, токен и Message Content Intent?",
-                "<b>🛠️ Пошаговое подключение бота Discord:</b><br>"
-                "1. Откройте <code>discord.com/developers/applications</code> и нажмите <b>New Application</b>.<br>"
-                "2. Перейдите во вкладку <b>Bot</b>, нажмите <i>Add Bot</i>.<br>"
-                "3. <b>ВАЖНО:</b> Пролистайте вниз до блока <i>«Privileged Gateway Intents»</i> и включите тумблер <b>Message Content Intent</b> (иначе бот не увидит команды <code>!play</code> и <code>!screen</code>).<br>"
-                "4. Нажмите <i>Reset Token</i>, скопируйте токен и вставьте его в поле токена в меню «Интеграции» NoiraLimai.<br>"
-                "5. Во вкладке <i>OAuth2 $\rightarrow$ URL Generator</i> отметьте галочки <code>bot</code> и права <code>Administrator</code>, скопируйте ссылку и добавьте бота на свой сервер."
-            ),
-            (
-                "integrations", "Интеграции", "56, 189, 248",
-                "📺 Discord Livestream: как друзьям смотреть стрим через LAN или Radmin VPN?",
-                "<b>📺 Просмотр прямой трансляции экрана без задержки:</b><br>"
-                "• При вводе команды <code>!livestream</code> бот запускает встроенный веб-сервер трансляции на порту 8095 и присылает кликабельные ссылки.<br>"
-                "• <b>Для локальной сети (Wi-Fi):</b> откройте в браузере <code>http://192.168.0.x:8095/</code> (любой телефон, планшет или второй ноутбук в квартире).<br>"
-                "• <b>Через интернет с друзьями:</b> подключитесь к одной сети в <b>Radmin VPN</b>, и друзья смогут открыть ссылку вида <code>http://26.194.250.96:8095/</code> в любом браузере (Chrome, Edge, Safari). Видео транслируется в реальном времени с HTML5-плеером."
-            ),
-            (
-                "integrations", "Интеграции", "56, 189, 248",
-                "✨ Google Gemini API Key: как подключить нейросеть и какие модели поддерживаются?",
-                "<b>✨ Подключение диалогового интеллекта Gemini:</b><br>"
-                "• <b>Бесплатный ключ:</b> Получите API ключ на портале <code>aistudio.google.com/apikey</code> в один клик через ваш Google-аккаунт.<br>"
-                "• <b>Вставьте в NoiraLimai:</b> В меню «Интеграции» вставьте ключ в карточку 5. Google Gemini API Key и нажмите «Проверить ключ».<br>"
-                "• <b>Поддерживаемые модели:</b> Рекомендуется модель <code>gemini-3.8-flash</code> — она обеспечивает максимальную скорость ответа при высоком качестве рассуждений."
+                "settings", "ИИ и Настройки", "168, 85, 247",
+                "⚡ Автозагрузка Windows и сброс настроек к заводским",
+                "<b>⚡ Запуск и сброс:</b><br>"
+                "• Лаунчер <code>NoiraLimai.exe</code> регистрируется в автозапуске Windows и запускает оболочку тихо без мигания консолей.<br>"
+                "• Кнопка <b>«↺ Сбросить настройки»</b> восстанавливает стандартные значения, а <b>«💾 Сохранить настройки»</b> записывает их в <code>config.json</code> и <code>assistant_settings.json</code>."
             ),
 
-            # 3. Возможности и утилиты (features)
+            # 2. Возможности v3.0 (features — 9)
             (
                 "features", "Возможности", "34, 197, 94",
-                "💬 Диалоговый ИИ и ассистент (Чат): текстовые и системные команды",
-                "<b>💬 Интеллектуальный диалог и управление:</b><br>"
-                "• В главном окне диалога вы можете задавать любые вопросы, просить написать код, перевести текст или пообщаться на свободные темы.<br>"
-                "• <b>Системные команды:</b> Вводите простые фразы на русском языке: <i>«Открой Chrome»</i>, <i>«Закрой Steam»</i>, <i>«Как дела?»</i>, <i>«Очисти оперативку»</i>, <i>«Открой интеграции»</i>, <i>«Растяни на весь экран»</i>.<br>"
-                "• <b>Быстрые действия:</b> Боковое меню слева позволяет в один клик переключаться между диалогом, списком дел, очисткой RAM/диска и утилитами."
+                "📥 Загрузчик видео и музыки с YouTube (downloaded_youtube, MP4 / MP3)",
+                "<b>📥 Скачивание в 1 клик (v3.0):</b><br>"
+                "• Откройте <b>Утилиты &rarr; 📥 YouTube Загрузчик</b> (или просто напишите Ноире: <i>«скачай в mp3 https://youtube.com/...»</i>).<br>"
+                "• Вставьте ссылку на видео, Shorts или плейлист, выберите формат <b>MP4</b> (видео + звук) или <b>MP3</b> (192 kbps) — файл сохранится в <code>downloaded_youtube/</code> в корне Ноиры.<br>"
+                "• Скачанные MP3 можно одной кнопкой отправить прямо в встроенный MP3-плеер."
             ),
             (
                 "features", "Возможности", "34, 197, 94",
-                "🧹 Очистка RAM: как работает мгновенная оптимизация памяти за 1 клик?",
-                "<b>🧹 Освобождение оперативной памяти:</b><br>"
-                "• Кнопка <b>«Очистка RAM»</b> в боковом меню использует низкоуровневые системные вызовы Windows API <code>EmptyWorkingSet</code>.<br>"
-                "• Она принудительно выгружает неактивные фоновые страницы памяти всех процессов обратно в системный кэш, мгновенно освобождая от 500 МБ до нескольких гигабайт физической ОЗУ.<br>"
-                "• Приложения не закрываются и продолжают работать стабильно. Очень полезно нажимать перед матчами в CS2 или тяжелыми играми."
+                "🎵 Встроенный MP3-плеер Ноиры (плейлисты, громкость и голосовое управление)",
+                "<b>🎵 Локальный музыкальный плеер (v3.0):</b><br>"
+                "• Вкладка <b>«🎵 MP3-плеер»</b> слева поддерживает создание отдельных плейлистов, добавление папок/файлов и импорт из <code>downloaded_youtube/</code>.<br>"
+                "• Имеет независимый ползунок громкости плеера (сохраняется отдельно от громкости Windows), перемотку, режимы Shuffle и Repeat.<br>"
+                "• <b>Голосовые команды:</b> <i>«Ноира, включи мой плеер»</i>, <i>«следующий трек»</i>, <i>«предыдущий трек»</i>, <i>«пауза плеера»</i>, <i>«громкость плеера 30»</i>."
             ),
             (
                 "features", "Возможности", "34, 197, 94",
-                "🗑️ Очистка диска: что именно сканируется и удаляется (Temp, Корзина, кэш)?",
-                "<b>🗑️ Безопасная очистка накопителей:</b><br>"
-                "• Кнопка <b>«Очистка диска»</b> сканирует папки временных файлов: <code>%TEMP%</code>, <code>AppData\\Local\\Temp</code>, системный кэш обновлений и отчетов об ошибках.<br>"
-                "• Выполняет безопасное удаление устаревших временных файлов и очистку Корзины Windows через API <code>SHEmptyRecycleBin</code>.<br>"
-                "• Личные документы, сохраненные игры, пароли и системные библиотеки Windows гарантированно не затрагиваются."
+                "🛠️ Центр утилит (37 уникальных инструментов без дубликатов)",
+                "<b>🛠️ Курированный каталог ПК-утилит:</b><br>"
+                "• В разделе <b>«Утилиты»</b> собраны 37 непересекающихся инструментов для разных задач: <i>Система</i> (Autoruns, Process Explorer, PowerToys, ShutUp10++, Winaero Tweaker), <i>Игры/GPU</i> (DDU, MSI Afterburner, GPU-Z), <i>Диагностика</i> (HWiNFO64, CPU-Z, OCCT, LatencyMon, CrystalDiskInfo), <i>Диски</i> (WizTree, CrystalDiskMark, Rufus, Ventoy), <i>Сеть</i> (Zapret, Wireshark, TCPView, Cloudflare WARP, Speedtest CLI, qBittorrent), <i>Файлы</i> (Everything, 7-Zip, Notepad++), <i>Звук/Медиа</i> (EarTrumpet, ShareX, OBS, VLC) и <i>Безопасность</i> (KeePassXC, Bitwarden)."
             ),
             (
                 "features", "Возможности", "34, 197, 94",
-                "📋 Список дел (To-Do) и Сценарии автоматизации: как их использовать?",
-                "<b>📋 Планировщик и макросы:</b><br>"
-                "• <b>Список дел:</b> Позволяет быстро записывать задачи на день с установкой приоритетов (Высокий, Средний, Низкий). База хранится локально в <code>todo_tasks.json</code>.<br>"
-                "• <b>Сценарии:</b> Раздел создания автоматических скриптов. Например, создание сценария «Рабочий день» (автозапуск почты, Telegram, браузера с нужными вкладками и очистка памяти)."
+                "📦 Пакет программ для чистой Windows в 1 клик (13 базовых программ)",
+                "<b>📦 Быстрая настройка нового ПК (v3.0):</b><br>"
+                "• Вкладка <b>Утилиты &rarr; 📦 Софт для чистой Windows</b> автоматически проверяет наличие 13 популярных программ: <b>Chrome, AyuGram, Steam, Epic Games Launcher, Spotify, Яндекс Музыка, Discord, Happ, Logitech G HUB, ASUS GlideX, Ubisoft Connect, NVIDIA App, GitHub Desktop</b>.<br>"
+                "• Недостающие программы автоматически отмечаются галочками — нажмите <b>«🚀 Установить выбранное»</b>, и NoiraLimai поставит их по очереди в фоне через WinGet / Microsoft Store."
             ),
             (
                 "features", "Возможности", "34, 197, 94",
-                "📊 Каталог утилит и живые системные датчики в сайдбаре (CPU, GPU, RAM)",
-                "<b>📊 Инструменты и мониторинг железа:</b><br>"
-                "• <b>Живой сайдбар слева снизу:</b> В реальном времени отображает загрузку процессора (CPU %) и температуру, заполненность оперативной памяти (RAM %) и загрузку видеокарты (GPU %) с температурой чипа.<br>"
-                "• <b>Утилиты:</b> Встроенный лаунчер сторонних утилит для геймеров и энтузиастов (BleachBit, Soundpad, MSI Afterburner, Cheat Engine и др.) с удобным централизованным запуском."
+                "🎬 Откат клипов (Clips/): оптимизация 20 FPS и запись системного звука + Discord",
+                "<b>🎬 ShadowPlay-подобный буфер клипов (v2.1–2.2):</b><br>"
+                "• Клипы сохраняются в корневую папку Ноиры <b><code>Clips/</code></b> (командой в чате/голосе <i>«сохрани клип за 30 секунд»</i> или в Discord <code>!clip</code>).<br>"
+                "• <b>Низкая нагрузка на CPU:</b> 20 FPS, однопоточная фильтрация и аппаратное кодирование (NVENC / AMF / QSV / MediaFoundation <code>h264_mf</code>).<br>"
+                "• <b>Чистый звук без пропаданий:</b> Нативный многоканальный захват WASAPI Loopback (включая SteelSeries Sonar 8ch 96kHz) + одновременное микширование голосового чата Discord (<code>eCommunications</code>)."
+            ),
+            (
+                "features", "Возможности", "34, 197, 94",
+                "🎭 Авто-профили ПК (игровой, рабочий, ночной режимы)",
+                "<b>🎭 Умные авто-режимы (раздел «Команды и профили»):</b><br>"
+                "• Автоматически срабатывают при запуске игр (например <code>cs2.exe</code>, <code>dota2.exe</code>) или по расписанию времени.<br>"
+                "• Меняют план питания Windows, выставляют нужную громкость, повышают приоритет игры, очищают ОЗУ, закрывают фоновый софт и при выходе возвращают исходное состояние."
+            ),
+            (
+                "features", "Возможности", "34, 197, 94",
+                "⚡ Свои голосовые команды и Сценарии автоматизации",
+                "<b>⚡ Макросы и цепочки действий:</b><br>"
+                "• Создавайте собственные триггеры в разделе <b>«Команды и профили»</b> (например: фраза <i>«Доброе утро»</i> запускает сценарий, открывает браузер, чистит память и включает музыку).<br>"
+                "• В редакторе <b>«Сценарии»</b> доступны многошаговые макросы: запуск/закрытие программ, горячие клавиши, паузы, Discord-музыка и умные клики по экрану."
+            ),
+            (
+                "features", "Возможности", "34, 197, 94",
+                "🖱️ Умный клик по экрану (Smart Vision Click)",
+                "<b>🖱️ Зрение ИИ для интерфейса (v2.1):</b><br>"
+                "• Скажите <i>«Нажми на кнопку Играть»</i>, <i>«Двойной клик по Steam»</i> или <i>«Правый клик по файлу»</i>.<br>"
+                "• Каскадный поиск цели: сначала быстрый UI Automation и Windows OCR (без расхода токенов), при необходимости — визуальный поиск по скриншоту через Gemini Vision с точным кликом (одинарным, двойным или правым)."
+            ),
+            (
+                "features", "Возможности", "34, 197, 94",
+                "🧹 Очистка RAM, Очистка диска и Список дел (To-Do)",
+                "<b>🧹 Оптимизация и планировщик:</b><br>"
+                "• <b>Очистка RAM:</b> Мгновенное сжатие рабочих наборов процессов через WinAPI <code>EmptyWorkingSet</code> без закрытия программ.<br>"
+                "• <b>Очистка диска:</b> Безопасное удаление <code>%TEMP%</code>, кэшей и Корзины без риска для личных документов и игр.<br>"
+                "• <b>Список дел:</b> Локальный планировщик задач и таймеров/будильников со звуковым оповещением."
             ),
 
-            # 4. Безопасность и архитектура (security)
+            # 3. Интеграции и боты (integrations — 6)
+            (
+                "integrations", "Интеграции", "56, 189, 248",
+                "🎵 Discord-бот: музыка, плейлисты Spotify / Яндекс Музыки (!pl, !pledit, !addtrack)",
+                "<b>🎵 Автономный музыкальный бот v2.2:</b><br>"
+                "• <code>!play [трек/ссылка]</code> — поиск YouTube / воспроизведение очереди, <code>!pause</code>, <code>!resume</code>, <code>!skip</code>, <code>!stop</code>, <code>!volume 0-100</code>.<br>"
+                "• <b>Импорт плейлистов ссылкой:</b> Вставьте публичную ссылку Spotify или Яндекс Музыки в <code>!pl [ссылка]</code> — бот извлечёт треки (до 150 шт.), сохранит плейлист локально в <code>playlists.json</code> и сразу начнёт воспроизведение.<br>"
+                "• <b>Редактирование треков:</b> <code>!pledit [плейлист] add [трек]</code>, <code>!pledit [плейлист] del [номер/название]</code>, а также быстрая команда <code>!addtrack [плейлист] | [трек]</code>."
+            ),
+            (
+                "integrations", "Интеграции", "56, 189, 248",
+                "📺 Discord-бот: скриншоты (!screen), клипы (!clip), стрим (!livestream) и !chat",
+                "<b>📺 Удалённый контроль через Discord:</b><br>"
+                "• <code>!screen</code> — мгновенный тихий скриншот экрана в канал; <code>!clip [сек]</code> — запись MP4-клипа.<br>"
+                "• <code>!livestream</code> — запуск прямого MJPEG веб-стрима экрана (порт 8095) для просмотра в браузере по Wi-Fi или Radmin VPN.<br>"
+                "• <code>!chat [вопрос]</code>, <code>!say [текст]</code> и <code>!status</code> — общение с ИИ, озвучка на колонках ПК и мониторинг железа."
+            ),
+            (
+                "integrations", "Интеграции", "56, 189, 248",
+                "🛠️ Как подключить Discord-бота (токен и Message Content Intent)?",
+                "<b>🛠️ Настройка токена Discord:</b><br>"
+                "1. В <code>discord.com/developers/applications</code> создайте приложение &rarr; вкладка <b>Bot</b>.<br>"
+                "2. Обязательно включите переключатель <b>Message Content Intent</b> (иначе команды <code>!play</code>/<code>!pl</code> не будут читаться).<br>"
+                "3. Скопируйте токен в меню «Интеграции» &rarr; Discord, пригласите бота с правами администратора на сервер и сохраните."
+            ),
+            (
+                "integrations", "Интеграции", "56, 189, 248",
+                "✈️ Telegram Userbot: управление ПК со смартфона + поддержка AyuGram",
+                "<b>✈️ Удалённый контроль через Telegram (tgbotforpc):</b><br>"
+                "• Работает от выделенного Telegram-аккаунта с защитой мастер-паролем и whitelist разрешённых ID.<br>"
+                "• Принимает 30+ команд: скриншоты, статус железа, запуск программ (поддержка Telegram и AyuGram в настройках), громкость, блокировка и питание ПК, плюс пересылка диалога в окно Ноиры."
+            ),
+            (
+                "integrations", "Интеграции", "56, 189, 248",
+                "✉️ Почта Gmail (RFC822.PEEK) и создание пароля приложения",
+                "<b>✉️ Фоновый почтовый монитор:</b><br>"
+                "• Проверяет новые письма каждые 5–60 мин в режиме <code>RFC822.PEEK</code> — письма <b>НЕ отмечаются прочитанными</b>.<br>"
+                "• Для подключения включите 2FA в Google-аккаунте, создайте 16-значный <b>App Password</b> в <code>myaccount.google.com/apppasswords</code> и вставьте в карточку Gmail."
+            ),
+            (
+                "integrations", "Интеграции", "56, 189, 248",
+                "✨ Настройка Google Gemini API Key (aistudio.google.com)",
+                "<b>✨ Облачный ИИ-движок Gemini:</b><br>"
+                "• Бесплатный ключ создаётся на <code>aistudio.google.com/apikey</code>. Вставьте его в меню «Интеграции» и нажмите «Проверить ключ».<br>"
+                "• При активном переключателе «✨ Gemini» в шапке используется облачная модель (по умолчанию <code>gemini-3.8-flash</code>), а при выборе «🧠 Limai» NoiraLimai работает полностью автономно оффлайн."
+            ),
+
+            # 4. Безопасность (security — 2)
             (
                 "security", "Безопасность", "244, 63, 94",
-                "🔒 Где хранятся мои пароли, токены и приватные переписки?",
-                "<b>🔒 100% локальная приватность и изоляция на GitHub:</b><br>"
-                "• <b>Персональная локальная папка:</b> Все учетные данные (Bot Token Discord, пароль приложения Gmail, мастер-пароль Telegram, API ключ Gemini) хранятся исключительно на компьютере каждого пользователя в локальной папке программы.<br>"
-                "• <b>Безопасность для GitHub:</b> Конфиденциальные файлы конфигураций (<code>integrations_config.json</code>, <code>.env</code>, <code>*.session</code>) внесены в <code>.gitignore</code>. При клонировании репозитория с GitHub у каждого пользователя создается своя личная изолированная папка для ключей и паролей, и чужие данные никогда не попадут в общий доступ.<br>"
-                "• <b>Никаких внешних серверов:</b> NoiraLimai работает локально на вашем компьютере, ваши пароли, переписки и токены принадлежат только вам."
-            )
+                "🔒 Где хранятся пароли, ключи и почему персональные данные не попадают на GitHub?",
+                "<b>🔒 100% локальное хранение приватных данных:</b><br>"
+                "• Все токены, пароли, ключи Gemini и сессии Telegram лежат только локально в вашей папке (<code>.env</code>, <code>integrations_config.json</code>, <code>*.session</code>).<br>"
+                "• Все приватные файлы и папки (<code>Clips/</code>, <code>downloaded_youtube/</code>, <code>models/</code>, логи, конфиги) добавлены в <code>.gitignore</code> и исключаются при экспорте чистой GitHub-версии."
+            ),
+            (
+                "security", "Безопасность", "244, 63, 94",
+                "🛡️ Безопасность инструментов Limai (доступ к файлам и shell=False)",
+                "<b>🛡️ Встроенные ограничения и защита системы:</b><br>"
+                "• Файловые инструменты локальной LLM блокируют чтение секретных конфигов (<code>.env</code>, токенов и <code>.session</code>) и запрещают запись в системные директории <code>Windows</code> / <code>Program Files</code>.<br>"
+                "• Все вызовы FFmpeg, yt-dlp, WinGet и процессов выполняются строго без командной оболочки (<code>shell=False</code>)."
+            ),
         ]
 
         self.faq_items.clear()
