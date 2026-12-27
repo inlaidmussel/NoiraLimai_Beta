@@ -166,7 +166,7 @@ def test_settings_view_live_console_panel_offscreen(monkeypatch, tmp_path):
     rendered = view.live_console.console_view.toPlainText()
     assert "Проба теста консоли" in rendered
     assert "connection refused" in rendered
-    assert "🚨 1" in view.tab_console_btn.text()
+    assert "1" in view.tab_console_btn.text() and "ошиб" in view.tab_console_btn.text().lower()
 
     view.live_console.errors_btn.setChecked(True)
     view.live_console._toggle_errors_only()

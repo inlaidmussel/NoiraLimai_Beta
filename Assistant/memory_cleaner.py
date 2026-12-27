@@ -289,12 +289,8 @@ class MemoryOptimizer:
         # Краткая пауза для пересчета счетчиков ОС
         time.sleep(0.12)
         mem_after = psutil.virtual_memory().used
-        freed_bytes = max(0, mem_before - mem_after)
-        freed_mb = round(freed_bytes / (1024 * 1024), 2)
-
-        # Если система перераспределила кэш мгновенно, рассчитываем базовую оценку
-        if freed_mb == 0.0 and trimmed_count > 0:
-            freed_mb = round(trimmed_count * 4.5, 2)
+        freed_bytes = max(0, int(mem_before) - int(mem_after))
+        freed_mb = max(0.0, round(freed_bytes / (1024 * 1024), 2))
 
         logger.info(
             "Working Sets сброшены: %d процессов обработано, %d пропущено. Освобождено ~%.1f МБ.",
@@ -495,32 +491,39 @@ class MemoryOptimizer:
         trim_info = self.trim_working_sets()
         stats_after = self.get_memory_stats()
 
-        # Расчет реально высвобожденной памяти
-        freed_gb = max(0.0, round(stats_before["used_gb"] - stats_after["used_gb"], 2))
-        freed_mb = round(freed_gb * 1024, 1)
-
-        # Если дельта в ГБ мала, используем данные из trim_working_sets
+        # Расчет реально высвобожденной памяти (никогда не отрицательно)
+        raw_freed_mb = round((float(stats_before["used_gb"]) - float(stats_after["used_gb"])) * 1024.0, 1)
+        freed_mb = max(0.0, raw_freed_mb)
         if freed_mb <= 0.0:
-            freed_mb = trim_info.get("freed_mb", 0.0)
+            freed_mb = max(0.0, float(trim_info.get("freed_mb", 0.0) or 0.0))
 
         trimmed_procs = trim_info.get("processes_trimmed", 0)
         percent_before = stats_before["percent"]
         percent_after = stats_after["percent"]
 
-        # Формирование отчета для чата
-        chat_report = (
-            f"🧹 Оптимизация оперативной памяти завершена\n\n"
+        freed_line = (
             f"• Высвобождено кэша и буферов: ~{freed_mb:.1f} МБ\n"
+            if freed_mb > 0.0
+            else "• Память уже оптимизирована (значимых излишков не найдено)\n"
+        )
+        chat_report = (
+            f"Оптимизация оперативной памяти завершена\n\n"
+            f"{freed_line}"
             f"• Обработано процессов: {trimmed_procs}\n"
             f"• Нагрузка RAM: {percent_before}% → {percent_after}%\n"
             f"• Доступно памяти: {stats_after['free_gb']} ГБ из {stats_after['total_gb']} ГБ"
         )
 
         # Короткая фраза для озвучки голосовым движком
-        voice_summary = (
-            f"Оперативная память оптимизирована. Высвобождено порядка {int(freed_mb)} мегабайт. "
-            f"Текущая нагрузка системы составляет {percent_after} процентов."
-        )
+        if freed_mb > 0.0:
+            voice_summary = (
+                f"Оперативная память оптимизирована. Высвобождено порядка {int(freed_mb)} мегабайт. "
+                f"Текущая нагрузка системы составляет {percent_after} процентов."
+            )
+        else:
+            voice_summary = (
+                f"Память уже оптимизирована. Текущая нагрузка системы составляет {percent_after} процентов."
+            )
 
         return {
             "success": True,

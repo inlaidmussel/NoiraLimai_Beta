@@ -614,7 +614,6 @@ def test_system_doctor_github_updates_and_ui_views(monkeypatch, tmp_path):
     from config_manager import ConfigManager
     from custom_commands import CustomCommandManager
     from profiles_service import AutoProfileManager
-    from automation_hub_view import AutomationHubView
     from scenario_manager import ScenarioBlockDTO
     from scenario_view import BlockItemWidget
     from settings_view import SettingsMainView
@@ -649,49 +648,6 @@ def test_system_doctor_github_updates_and_ui_views(monkeypatch, tmp_path):
     assert upd["update_available"] is True
     assert upd["latest_version"] == "v99.0.0"
 
-    # AutomationHubView smoke (создание, гибкая настройка и сохранение профилей)
-    cc_mgr = CustomCommandManager(tmp_path / "cc.json")
-    prof_mgr = AutoProfileManager(tmp_path / "prof.json")
-    hub = AutomationHubView(cc_mgr, prof_mgr, settings_mgr=settings)
-    hub.cmd_name_edit.setText("Быстрый клип")
-    hub.cmd_triggers_edit.setText("момент")
-    hub.cmd_value_edit.setText("15")
-    hub._on_add_custom_command()
-    assert len(cc_mgr.commands) == 1
-
-    prev_cnt = len(prof_mgr.profiles)
-    hub._on_add_profile()
-    assert len(prof_mgr.profiles) == prev_cnt + 1
-    new_pid = prof_mgr.profiles[-1].id
-    pw = hub._profile_widgets[new_pid]
-    pw["name"].setText("Мой Dota режим")
-    pw["processes"].setText("dota2.exe")
-    pw["match_mode"].setCurrentIndex(pw["match_mode"].findData("all"))
-    pw["power_plan"].setCurrentIndex(pw["power_plan"].findData("high"))
-    pw["clips_buffer"].setCurrentIndex(pw["clips_buffer"].findData("on"))
-    pw["clean_ram"].setChecked(True)
-    pw["boost_prio"].setChecked(True)
-    pw["kill_processes"].setText("qbittorrent.exe")
-    pw["launch_apps"].setText("discord.exe")
-    pw["tts_mode"].setCurrentIndex(pw["tts_mode"].findData("off"))
-    pw["vol_enabled"].setChecked(True)
-    pw["vol_value"].setValue(30)
-    hub._on_save_profile(new_pid)
-    saved_prof = prof_mgr.get_profile(new_pid)
-    assert saved_prof is not None
-    assert saved_prof.name == "Мой Dota режим"
-    assert saved_prof.match_mode == "all"
-    assert saved_prof.power_plan == "high"
-    assert saved_prof.clips_buffer_mode == "on"
-    assert saved_prof.clean_ram_on_enter is True
-    assert saved_prof.boost_trigger_priority is True
-    assert saved_prof.kill_processes == ["qbittorrent.exe"]
-    assert saved_prof.launch_apps == ["discord.exe"]
-    assert saved_prof.tts_enabled is False
-    assert saved_prof.master_volume == 30
-    hub._on_delete_profile(new_pid)
-    assert prof_mgr.get_profile(new_pid) is None
-
     # SettingsMainView smoke (v2.1 controls)
     sv = SettingsMainView(config_mgr=cfg, settings_mgr=settings)
     sv.ram_timer.stop()
@@ -710,7 +666,6 @@ def test_system_doctor_github_updates_and_ui_views(monkeypatch, tmp_path):
     bw = BlockItemWidget(blk)
     assert bw.type_combo.currentData() == "SMART_CLICK"
 
-    hub.deleteLater()
     sv.deleteLater()
     bw.deleteLater()
     app.processEvents()

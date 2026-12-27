@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul
-title Включение автозагрузки PC Assistant
+title PC Assistant - Enable Autostart
 cd /d "%~dp0"
 
 echo ========================================================
-echo    Добавление PC Assistant в автозагрузку Windows
+echo    Adding PC Assistant to Windows Autostart
 echo ========================================================
 echo.
 
@@ -15,5 +15,5 @@ if exist "PCAssistant.exe" (
 )
 
 echo.
-echo Нажмите любую клавишу для выхода...
+echo Press any key to exit...
 pause >nul

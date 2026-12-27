@@ -1,0 +1,10 @@
+{
+  "id": "startup_manager",
+  "name": "Менеджер автозагрузки",
+  "version": "1.0.0",
+  "description": "Сканирование автозагрузки Windows (реестр HKCU/HKLM, папка Startup, Планировщик задач) с безопасным обратимым отключением.",
+  "category": "Система",
+  "enabled_by_default": true,
+  "entry": "plugin.py",
+  "class": "StartupManagerPlugin"
+}

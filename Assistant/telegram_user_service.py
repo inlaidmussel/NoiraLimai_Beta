@@ -7,6 +7,8 @@ telegram_user_service.py - Служба интеграции с личным Tel
 - Отправка сообщений только в разрешенные/указанные чаты (по умолчанию: «Избранное»)
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import os
@@ -19,21 +21,45 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
+from shared import read_env_var
 from shared.system_event_hub import emit_probe
 from typing import Optional, Tuple, Dict, Any, List
-from telethon import TelegramClient
-from telethon.errors import (
-    SessionPasswordNeededError,
-    PhoneCodeInvalidError,
-    PhoneCodeExpiredError,
-    FloodWaitError,
-    ApiIdInvalidError
-)
+
+TelegramClient = None
+SessionPasswordNeededError = Exception
+PhoneCodeInvalidError = Exception
+PhoneCodeExpiredError = Exception
+FloodWaitError = Exception
+ApiIdInvalidError = Exception
+_TELETHON_LOADED = False
+
+
+def _ensure_telethon() -> None:
+    global _TELETHON_LOADED, TelegramClient, SessionPasswordNeededError
+    global PhoneCodeInvalidError, PhoneCodeExpiredError, FloodWaitError, ApiIdInvalidError
+    if _TELETHON_LOADED:
+        return
+    from telethon import TelegramClient as _TC
+    from telethon.errors import (
+        SessionPasswordNeededError as _SPNE,
+        PhoneCodeInvalidError as _PCIE,
+        PhoneCodeExpiredError as _PCEE,
+        FloodWaitError as _FWE,
+        ApiIdInvalidError as _AIIE,
+    )
+    TelegramClient = _TC
+    SessionPasswordNeededError = _SPNE
+    PhoneCodeInvalidError = _PCIE
+    PhoneCodeExpiredError = _PCEE
+    FloodWaitError = _FWE
+    ApiIdInvalidError = _AIIE
+    _TELETHON_LOADED = True
 
 logger = logging.getLogger("TelegramUserService")
 
-TELEGRAM_API_ID = 2040
-TELEGRAM_API_HASH = "b18441a1ff607e10a989891a5462e627"
+_raw_tg_api_id = read_env_var("TELEGRAM_API_ID", "").strip()
+TELEGRAM_API_ID = int(_raw_tg_api_id) if _raw_tg_api_id.isdigit() else 0
+TELEGRAM_API_HASH = read_env_var("TELEGRAM_API_HASH", "").strip()
 
 def get_best_telegram_proxy():
     """Автоматически определяет доступность локальных прокси-шлюзов на портах 10808 (SOCKS5) или 10809 (HTTP)."""
@@ -121,6 +147,7 @@ class TelegramUserService:
         return get_session_file().exists()
 
     async def _create_connected_client(self, timeout: float = 3.0) -> TelegramClient:
+        _ensure_telethon()
         proxy = get_best_telegram_proxy()
         proxy_desc = f"через {proxy[0]}://127.0.0.1:{proxy[2]}" if proxy else "напрямую (без прокси)"
         emit_probe("Telegram MTProto", "start", f"Подключение {proxy_desc}", component="Telethon")

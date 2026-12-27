@@ -1,0 +1,10 @@
+{
+  "id": "predictive_health",
+  "name": "Цифровой двойник системы",
+  "version": "1.0.0",
+  "description": "Фоновый сбор метрик (CPU/GPU °C, RAM, диск C) в data/health_history.db и раннее предупреждение об аномалиях и перегреве.",
+  "category": "Мониторинг",
+  "enabled_by_default": true,
+  "entry": "plugin.py",
+  "class": "PredictiveHealthPlugin"
+}

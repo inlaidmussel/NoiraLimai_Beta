@@ -9,6 +9,7 @@ voice_listener.py - Единый модуль фонового голосово�
 from __future__ import annotations
 
 import collections
+import gc
 import io
 import logging
 import sys
@@ -41,6 +42,7 @@ logger = logging.getLogger("VoiceListener")
 _TORCH_IMPORT_ATTEMPTED: bool = False
 _TORCH_MODULE: Any = None
 _TORCH_IMPORT_ERROR: str = ""
+_TORCH_IMPORT_LOCK = threading.Lock()
 
 
 def _safe_import_torch() -> Tuple[Any, str]:
@@ -49,22 +51,31 @@ def _safe_import_torch() -> Tuple[Any, str]:
     if _TORCH_IMPORT_ATTEMPTED:
         return _TORCH_MODULE, _TORCH_IMPORT_ERROR
 
-    _TORCH_IMPORT_ATTEMPTED = True
-    try:
-        import torch
+    with _TORCH_IMPORT_LOCK:
+        if _TORCH_IMPORT_ATTEMPTED:
+            return _TORCH_MODULE, _TORCH_IMPORT_ERROR
+        _TORCH_IMPORT_ATTEMPTED = True
+        gc_was_enabled = gc.isenabled()
+        if gc_was_enabled:
+            gc.disable()
+        try:
+            import torch
 
-        _TORCH_MODULE = torch
-        _TORCH_IMPORT_ERROR = ""
-    except Exception as exc:
-        _TORCH_MODULE = None
-        err_str = str(exc)
-        low = err_str.lower()
-        if any(tok in low for tok in ("dll", "winerror", "c10", "libiomp", "once per process")):
-            _TORCH_IMPORT_ERROR = (
-                f"{err_str} (проверьте наличие Visual C++ Redistributable x64 и запустите NoiraLimai_Setup.exe)"
-            )
-        else:
-            _TORCH_IMPORT_ERROR = err_str
+            _TORCH_MODULE = torch
+            _TORCH_IMPORT_ERROR = ""
+        except Exception as exc:
+            _TORCH_MODULE = None
+            err_str = str(exc)
+            low = err_str.lower()
+            if any(tok in low for tok in ("dll", "winerror", "c10", "libiomp", "once per process")):
+                _TORCH_IMPORT_ERROR = (
+                    f"{err_str} (проверьте наличие Visual C++ Redistributable x64 и запустите NoiraLimai_Setup.exe)"
+                )
+            else:
+                _TORCH_IMPORT_ERROR = err_str
+        finally:
+            if gc_was_enabled:
+                gc.enable()
     return _TORCH_MODULE, _TORCH_IMPORT_ERROR
 
 SAMPLE_RATE = 16000

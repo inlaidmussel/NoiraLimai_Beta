@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import psutil
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,6 +41,24 @@ if _PROJECT_ROOT not in sys.path:
 
 from shared.process_utils import open_with_os
 from shared.system_event_hub import SystemEvent, emit_probe, global_event_hub
+from ui_theme import (
+    SVG_ACTIVITY,
+    SVG_BOLT,
+    SVG_BOT,
+    SVG_CHEVRON_DOWN,
+    SVG_COPY,
+    SVG_CPU,
+    SVG_DISCORD,
+    SVG_FOLDER_OPEN,
+    SVG_GLOBE,
+    SVG_INFO,
+    SVG_PAUSE,
+    SVG_PLAY,
+    SVG_SEARCH,
+    SVG_SPARKLES,
+    SVG_TRASH,
+    create_svg_icon,
+)
 
 _SOURCE_META: Dict[str, Tuple[str, str, str]] = {
     "noira": ("NOIRA", "#A78BFA", "rgba(139, 92, 246, 0.16)"),
@@ -173,11 +191,14 @@ class ConnectionDiagnosticsWorker(QThread):
             email_addr = str(gm_cfg.get("email", "") or "").strip()
             app_pass = str(gm_cfg.get("app_password", "") or "").strip()
             if email_addr and app_pass:
-                ok_gm, msg_gm, _ = verify_gmail_credentials(email_addr, app_pass, timeout=6)
+                ok_gm, msg_gm, _ = verify_gmail_credentials(email_addr, app_pass, timeout=15)
                 emit_probe("Gmail IMAP (imap.gmail.com:993)", "success" if ok_gm else "error", msg_gm, component="GmailIMAP")
             else:
-                sock = socket.create_connection(("imap.gmail.com", 993), timeout=3.0)
-                with ssl.create_default_context().wrap_socket(sock, server_hostname="imap.gmail.com"):
+                sock = socket.create_connection(("imap.gmail.com", 993), timeout=4.0)
+                ctx = ssl.create_default_context()
+                if hasattr(ssl, "OP_IGNORE_UNEXPECTED_EOF"):
+                    ctx.options |= ssl.OP_IGNORE_UNEXPECTED_EOF
+                with ctx.wrap_socket(sock, server_hostname="imap.gmail.com"):
                     pass
                 emit_probe("Gmail IMAP (imap.gmail.com:993)", "info", "Сервер IMAP доступен по TLS (логин/пароль не заданы)", component="GmailIMAP")
         except Exception as exc:
@@ -293,67 +314,39 @@ class LiveConsolePanel(QWidget):
         # 1. Верхняя строка статуса процессов и Live-индикатора
         status_card = QFrame()
         status_card.setObjectName("ConsoleStatusCard")
-        status_card.setStyleSheet("""
-            #ConsoleStatusCard {
-                background-color: #11131C;
-                border: 1px solid rgba(255, 255, 255, 0.06);
-                border-top: 1px solid rgba(139, 92, 246, 0.25);
-                border-radius: 12px;
-            }
-        """)
+        status_card.setProperty("variant", "card")
         status_lay = QHBoxLayout(status_card)
         status_lay.setContentsMargins(14, 10, 14, 10)
-        status_lay.setSpacing(10)
+        status_lay.setSpacing(8)
 
-        self.live_badge = QLabel("● LIVE")
-        self.live_badge.setStyleSheet("""
-            background-color: rgba(16, 185, 129, 0.14);
-            border: 1px solid rgba(52, 211, 153, 0.45);
-            border-radius: 6px;
-            color: #34D399;
-            font-size: 11px;
-            font-weight: 800;
-            padding: 3px 9px;
-        """)
+        self.live_badge = QLabel("LIVE")
+        self.live_badge.setStyleSheet(
+            "background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.30); "
+            "border-radius: 6px; color: #10B981; font-family: 'JetBrains Mono', monospace; "
+            "font-size: 11px; font-weight: 700; padding: 3px 9px;"
+        )
         status_lay.addWidget(self.live_badge)
 
-        self.noira_state_lbl = QLabel("✨ NoiraLimai: Активна")
+        self.noira_state_lbl = QLabel("NoiraLimai: Активна")
         self.noira_state_lbl.setStyleSheet(self._pill_badge_css("#A78BFA", "rgba(139, 92, 246, 0.12)"))
         status_lay.addWidget(self.noira_state_lbl)
 
-        self.tg_state_lbl = QLabel("✈️ ТГ-бот: ...")
-        self.tg_state_lbl.setStyleSheet(self._pill_badge_css("#94A3B8", "rgba(148, 163, 184, 0.10)"))
+        self.tg_state_lbl = QLabel("ТГ-бот: ...")
+        self.tg_state_lbl.setStyleSheet(self._pill_badge_css("#A1A1AA", "#121217"))
         status_lay.addWidget(self.tg_state_lbl)
 
-        self.dc_state_lbl = QLabel("🎮 Discord-бот: ...")
-        self.dc_state_lbl.setStyleSheet(self._pill_badge_css("#94A3B8", "rgba(148, 163, 184, 0.10)"))
+        self.dc_state_lbl = QLabel("Discord-бот: ...")
+        self.dc_state_lbl.setStyleSheet(self._pill_badge_css("#A1A1AA", "#121217"))
         status_lay.addWidget(self.dc_state_lbl)
 
         status_lay.addStretch()
 
-        self.probe_btn = QPushButton("⚡ Проверить подключения")
-        self.probe_btn.setCursor(Qt.PointingHandCursor)
+        self.probe_btn = QPushButton(" Проверить подключения")
+        self.probe_btn.setProperty("variant", "primary")
+        self.probe_btn.setIcon(create_svg_icon(SVG_ACTIVITY, "#FFFFFF", "#FFFFFF", 13))
+        self.probe_btn.setIconSize(QSize(13, 13))
+        self.probe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.probe_btn.setFixedHeight(30)
-        self.probe_btn.setStyleSheet("""
-            QPushButton {
-                background-color: rgba(45, 212, 191, 0.14);
-                border: 1px solid rgba(45, 212, 191, 0.45);
-                border-radius: 7px;
-                color: #5EEAD4;
-                font-size: 11px;
-                font-weight: 700;
-                padding: 0 12px;
-            }
-            QPushButton:hover {
-                background-color: rgba(45, 212, 191, 0.25);
-                color: #FFFFFF;
-            }
-            QPushButton:disabled {
-                background-color: #161824;
-                border-color: #27293D;
-                color: #64748B;
-            }
-        """)
         self.probe_btn.clicked.connect(self.run_connection_diagnostics)
         status_lay.addWidget(self.probe_btn)
 
@@ -362,13 +355,7 @@ class LiveConsolePanel(QWidget):
         # 2. Панель фильтров по источникам, ошибкам и живой поиск
         controls_card = QFrame()
         controls_card.setObjectName("ConsoleControlsCard")
-        controls_card.setStyleSheet("""
-            #ConsoleControlsCard {
-                background-color: #11131C;
-                border: 1px solid rgba(255, 255, 255, 0.05);
-                border-radius: 12px;
-            }
-        """)
+        controls_card.setProperty("variant", "card")
         ctrl_lay = QVBoxLayout(controls_card)
         ctrl_lay.setContentsMargins(14, 10, 14, 10)
         ctrl_lay.setSpacing(8)
@@ -378,23 +365,27 @@ class LiveConsolePanel(QWidget):
 
         self.filter_btns: Dict[str, QPushButton] = {}
         sources = [
-            ("all", "🌐 Все (0)"),
-            ("noira", "✨ NoiraLimai (0)"),
-            ("llm", "🧠 Логи LLM (0)"),
-            ("telegram", "✈️ ТГ-бот (0)"),
-            ("discord", "🎮 Discord (0)"),
-            ("probe", "🔌 Пробы (0)"),
+            ("all", " Все (0)", SVG_GLOBE),
+            ("noira", " NoiraLimai (0)", SVG_SPARKLES),
+            ("llm", " Логи LLM (0)", SVG_CPU),
+            ("telegram", " ТГ-бот (0)", SVG_BOT),
+            ("discord", " Discord (0)", SVG_DISCORD),
+            ("probe", " Пробы (0)", SVG_BOLT),
         ]
-        for key, label in sources:
+        for key, label, icon_svg in sources:
             btn = QPushButton(label)
-            btn.setCursor(Qt.PointingHandCursor)
+            btn.setIcon(create_svg_icon(icon_svg, "#A1A1AA", "#FFFFFF", 13))
+            btn.setIconSize(QSize(13, 13))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFixedHeight(28)
             btn.clicked.connect(lambda checked=False, k=key: self._set_source_filter(k))
             self.filter_btns[key] = btn
             filters_row.addWidget(btn)
 
-        self.errors_btn = QPushButton("🚨 Ошибки (0)")
-        self.errors_btn.setCursor(Qt.PointingHandCursor)
+        self.errors_btn = QPushButton(" Ошибки (0)")
+        self.errors_btn.setIcon(create_svg_icon(SVG_INFO, "#EF4444", "#FFFFFF", 13))
+        self.errors_btn.setIconSize(QSize(13, 13))
+        self.errors_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.errors_btn.setCheckable(True)
         self.errors_btn.setFixedHeight(28)
         self.errors_btn.clicked.connect(self._toggle_errors_only)
@@ -403,10 +394,10 @@ class LiveConsolePanel(QWidget):
         filters_row.addStretch()
 
         self.debug_btn = QPushButton("DEBUG")
-        self.debug_btn.setCursor(Qt.PointingHandCursor)
+        self.debug_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.debug_btn.setCheckable(True)
         self.debug_btn.setFixedHeight(28)
-        self.debug_btn.setToolTip("Показывать отладочные записи (DAVE/пакеты/подробности)")
+        self.debug_btn.setToolTip("Показывать отладочные записи")
         self.debug_btn.clicked.connect(self._toggle_debug)
         filters_row.addWidget(self.debug_btn)
 
@@ -417,25 +408,16 @@ class LiveConsolePanel(QWidget):
 
         self.search_input = QLineEdit()
         self.search_input.setFixedHeight(34)
-        self.search_input.setPlaceholderText("🔍 Фильтр по тексту, модулю, ошибке, URL, команде (!play, IMAP, Gemini)...")
-        self.search_input.setStyleSheet("""
-            QLineEdit {
-                background-color: #090B12;
-                border: 1px solid #252942;
-                border-radius: 8px;
-                color: #F1F5F9;
-                padding: 0 12px;
-                font-size: 12px;
-            }
-            QLineEdit:focus {
-                border: 1.5px solid #8B5CF6;
-            }
-        """)
+        self.search_input.addAction(
+            create_svg_icon(SVG_SEARCH, "#71717A", "#71717A", 14),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
+        self.search_input.setPlaceholderText("Фильтр по тексту, модулю, ошибке, URL, команде (!play, IMAP, Gemini)...")
         self.search_input.textChanged.connect(self._on_search_changed)
         search_row.addWidget(self.search_input, 1)
 
         self.shown_lbl = QLabel("Показано: 0")
-        self.shown_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 600; background: transparent; padding: 0 4px;")
+        self.shown_lbl.setProperty("role", "caption")
         search_row.addWidget(self.shown_lbl)
 
         ctrl_lay.addLayout(search_row)
@@ -446,48 +428,34 @@ class LiveConsolePanel(QWidget):
         self.console_view.setObjectName("UnifiedLiveConsoleText")
         self.console_view.setReadOnly(True)
         self.console_view.setMaximumBlockCount(1500)
-        self.console_view.setLineWrapMode(QPlainTextEdit.WidgetWidth)
-        font = QFont("Cascadia Mono", 9)
-        font.setStyleHint(QFont.Monospace)
+        self.console_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        font = QFont("JetBrains Mono", 9)
+        font.setStyleHint(QFont.StyleHint.Monospace)
         self.console_view.setFont(font)
-        self.console_view.setStyleSheet("""
-            #UnifiedLiveConsoleText {
-                background-color: #07080F;
-                border: 1px solid #22263D;
-                border-radius: 12px;
-                color: #E2E8F0;
-                padding: 10px;
-                selection-background-color: rgba(139, 92, 246, 0.4);
-            }
-            QScrollBar:vertical {
-                border: none;
-                background: transparent;
-                width: 7px;
-            }
-            QScrollBar::handle:vertical {
-                background: #272B42;
-                border-radius: 3px;
-                min-height: 24px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #8B5CF6;
-            }
-        """)
+        self.console_view.setStyleSheet(
+            "#UnifiedLiveConsoleText { background-color: #050507; border: 1px solid #18181D; "
+            "border-radius: 12px; color: #E4E4E7; padding: 10px; "
+            "selection-background-color: rgba(139, 92, 246, 0.32); }"
+        )
         root.addWidget(self.console_view, 1)
 
         # 4. Нижняя панель управления потоком вывода
         actions_row = QHBoxLayout()
         actions_row.setSpacing(8)
 
-        self.pause_btn = QPushButton("⏸ Пауза")
-        self.pause_btn.setCursor(Qt.PointingHandCursor)
+        self.pause_btn = QPushButton(" Пауза")
+        self.pause_btn.setProperty("variant", "secondary")
+        self.pause_btn.setIcon(create_svg_icon(SVG_PAUSE, "#A1A1AA", "#F4F4F5", 13))
+        self.pause_btn.setIconSize(QSize(13, 13))
+        self.pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pause_btn.setFixedHeight(32)
-        self.pause_btn.setStyleSheet(self._action_btn_css())
         self.pause_btn.clicked.connect(self._toggle_pause)
         actions_row.addWidget(self.pause_btn)
 
-        self.autoscroll_btn = QPushButton("⬇ Автоскролл: ВКЛ")
-        self.autoscroll_btn.setCursor(Qt.PointingHandCursor)
+        self.autoscroll_btn = QPushButton(" Автоскролл: ВКЛ")
+        self.autoscroll_btn.setIcon(create_svg_icon(SVG_CHEVRON_DOWN, "#A1A1AA", "#F4F4F5", 13))
+        self.autoscroll_btn.setIconSize(QSize(13, 13))
+        self.autoscroll_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.autoscroll_btn.setCheckable(True)
         self.autoscroll_btn.setChecked(True)
         self.autoscroll_btn.setFixedHeight(32)
@@ -495,40 +463,32 @@ class LiveConsolePanel(QWidget):
         self.autoscroll_btn.clicked.connect(self._toggle_autoscroll)
         actions_row.addWidget(self.autoscroll_btn)
 
-        self.copy_btn = QPushButton("📋 Копировать")
-        self.copy_btn.setCursor(Qt.PointingHandCursor)
+        self.copy_btn = QPushButton(" Копировать")
+        self.copy_btn.setProperty("variant", "secondary")
+        self.copy_btn.setIcon(create_svg_icon(SVG_COPY, "#A1A1AA", "#F4F4F5", 13))
+        self.copy_btn.setIconSize(QSize(13, 13))
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.copy_btn.setFixedHeight(32)
-        self.copy_btn.setStyleSheet(self._action_btn_css())
         self.copy_btn.clicked.connect(self._copy_console_text)
         actions_row.addWidget(self.copy_btn)
 
-        self.open_logs_btn = QPushButton("📂 Открыть файл лога")
-        self.open_logs_btn.setCursor(Qt.PointingHandCursor)
+        self.open_logs_btn = QPushButton(" Файл лога")
+        self.open_logs_btn.setProperty("variant", "secondary")
+        self.open_logs_btn.setIcon(create_svg_icon(SVG_FOLDER_OPEN, "#A1A1AA", "#F4F4F5", 13))
+        self.open_logs_btn.setIconSize(QSize(13, 13))
+        self.open_logs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_logs_btn.setFixedHeight(32)
-        self.open_logs_btn.setStyleSheet(self._action_btn_css())
         self.open_logs_btn.clicked.connect(self._open_log_file)
         actions_row.addWidget(self.open_logs_btn)
 
         actions_row.addStretch()
 
-        self.clear_btn = QPushButton("🗑️ Очистить")
-        self.clear_btn.setCursor(Qt.PointingHandCursor)
+        self.clear_btn = QPushButton(" Очистить")
+        self.clear_btn.setProperty("variant", "danger")
+        self.clear_btn.setIcon(create_svg_icon(SVG_TRASH, "#EF4444", "#FFFFFF", 13))
+        self.clear_btn.setIconSize(QSize(13, 13))
+        self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_btn.setFixedHeight(32)
-        self.clear_btn.setStyleSheet("""
-            QPushButton {
-                background-color: rgba(239, 68, 68, 0.12);
-                border: 1px solid rgba(239, 68, 68, 0.32);
-                border-radius: 7px;
-                color: #FCA5A5;
-                font-size: 11px;
-                font-weight: 700;
-                padding: 0 12px;
-            }
-            QPushButton:hover {
-                background-color: rgba(239, 68, 68, 0.24);
-                color: #FFFFFF;
-            }
-        """)
         self.clear_btn.clicked.connect(self._clear_events)
         actions_row.addWidget(self.clear_btn)
 
@@ -538,106 +498,50 @@ class LiveConsolePanel(QWidget):
     @staticmethod
     def _pill_badge_css(fg: str, bg: str) -> str:
         return (
-            f"background-color: {bg}; border: 1px solid rgba(255,255,255,0.08); "
+            f"background-color: {bg}; border: 1px solid #18181D; "
             f"border-radius: 6px; color: {fg}; font-size: 11px; font-weight: 600; padding: 3px 9px;"
         )
 
     @staticmethod
     def _action_btn_css(active: bool = False) -> str:
         if active:
-            return """
-                QPushButton {
-                    background-color: rgba(139, 92, 246, 0.22);
-                    border: 1px solid #8B5CF6;
-                    border-radius: 7px;
-                    color: #DDD6FE;
-                    font-size: 11px;
-                    font-weight: 700;
-                    padding: 0 12px;
-                }
-                QPushButton:hover {
-                    background-color: rgba(139, 92, 246, 0.34);
-                    color: #FFFFFF;
-                }
-            """
-        return """
-            QPushButton {
-                background-color: #161826;
-                border: 1px solid #282B44;
-                border-radius: 7px;
-                color: #CBD5E1;
-                font-size: 11px;
-                font-weight: 600;
-                padding: 0 12px;
-            }
-            QPushButton:hover {
-                background-color: #1F2236;
-                border: 1px solid #6366F1;
-                color: #FFFFFF;
-            }
-        """
+            return (
+                "QPushButton { background-color: rgba(139, 92, 246, 0.14); border: 1px solid #8B5CF6; "
+                "border-radius: 8px; color: #F4F4F5; font-size: 11px; font-weight: 600; padding: 0 12px; }"
+                "QPushButton:hover { background-color: rgba(139, 92, 246, 0.24); color: #FFFFFF; }"
+            )
+        return (
+            "QPushButton { background-color: #121217; border: 1px solid #22222A; "
+            "border-radius: 8px; color: #A1A1AA; font-size: 11px; font-weight: 600; padding: 0 12px; }"
+            "QPushButton:hover { background-color: #18181E; border: 1px solid #272730; color: #F4F4F5; }"
+        )
 
     def _update_filter_styles(self):
         for key, btn in self.filter_btns.items():
             active = (key == self._source_filter)
             if active:
-                btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #7C3AED;
-                        border: 1px solid #A78BFA;
-                        border-radius: 6px;
-                        color: #FFFFFF;
-                        font-size: 11px;
-                        font-weight: 700;
-                        padding: 0 10px;
-                    }
-                """)
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #8B5CF6; border: 1px solid #8B5CF6; "
+                    "border-radius: 6px; color: #FFFFFF; font-size: 11px; font-weight: 600; padding: 0 10px; }"
+                )
             else:
-                btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #161826;
-                        border: 1px solid #262942;
-                        border-radius: 6px;
-                        color: #94A3B8;
-                        font-size: 11px;
-                        font-weight: 600;
-                        padding: 0 10px;
-                    }
-                    QPushButton:hover {
-                        background-color: #1E2136;
-                        border: 1px solid #6366F1;
-                        color: #E2E8F0;
-                    }
-                """)
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #0B0B0E; border: 1px solid #18181D; "
+                    "border-radius: 6px; color: #A1A1AA; font-size: 11px; font-weight: 500; padding: 0 10px; }"
+                    "QPushButton:hover { background-color: #121217; border: 1px solid #272730; color: #F4F4F5; }"
+                )
 
         if self._errors_only:
-            self.errors_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: rgba(239, 68, 68, 0.28);
-                    border: 1px solid #EF4444;
-                    border-radius: 6px;
-                    color: #FFFFFF;
-                    font-size: 11px;
-                    font-weight: 800;
-                    padding: 0 10px;
-                }
-            """)
+            self.errors_btn.setStyleSheet(
+                "QPushButton { background-color: rgba(239, 68, 68, 0.22); border: 1px solid #EF4444; "
+                "border-radius: 6px; color: #FFFFFF; font-size: 11px; font-weight: 700; padding: 0 10px; }"
+            )
         else:
-            self.errors_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: rgba(239, 68, 68, 0.10);
-                    border: 1px solid rgba(239, 68, 68, 0.28);
-                    border-radius: 6px;
-                    color: #FCA5A5;
-                    font-size: 11px;
-                    font-weight: 700;
-                    padding: 0 10px;
-                }
-                QPushButton:hover {
-                    background-color: rgba(239, 68, 68, 0.20);
-                    color: #FFFFFF;
-                }
-            """)
+            self.errors_btn.setStyleSheet(
+                "QPushButton { background-color: rgba(239, 68, 68, 0.10); border: 1px solid rgba(239, 68, 68, 0.25); "
+                "border-radius: 6px; color: #EF4444; font-size: 11px; font-weight: 600; padding: 0 10px; }"
+                "QPushButton:hover { background-color: rgba(239, 68, 68, 0.18); color: #FFFFFF; }"
+            )
 
         self.debug_btn.setStyleSheet(self._action_btn_css(active=self._include_debug))
 
@@ -663,34 +567,28 @@ class LiveConsolePanel(QWidget):
     def _toggle_pause(self):
         self._paused = not self._paused
         if self._paused:
-            self.pause_btn.setText("▶ Продолжить")
-            self.live_badge.setText("⏸ ПАУЗА")
-            self.live_badge.setStyleSheet("""
-                background-color: rgba(245, 158, 11, 0.16);
-                border: 1px solid rgba(251, 191, 36, 0.45);
-                border-radius: 6px;
-                color: #FCD34D;
-                font-size: 11px;
-                font-weight: 800;
-                padding: 3px 9px;
-            """)
+            self.pause_btn.setText(" Продолжить")
+            self.pause_btn.setIcon(create_svg_icon(SVG_PLAY, "#A1A1AA", "#F4F4F5", 13))
+            self.live_badge.setText("ПАУЗА")
+            self.live_badge.setStyleSheet(
+                "background-color: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.30); "
+                "border-radius: 6px; color: #F59E0B; font-family: 'JetBrains Mono', monospace; "
+                "font-size: 11px; font-weight: 700; padding: 3px 9px;"
+            )
         else:
-            self.pause_btn.setText("⏸ Пауза")
-            self.live_badge.setText("● LIVE")
-            self.live_badge.setStyleSheet("""
-                background-color: rgba(16, 185, 129, 0.14);
-                border: 1px solid rgba(52, 211, 153, 0.45);
-                border-radius: 6px;
-                color: #34D399;
-                font-size: 11px;
-                font-weight: 800;
-                padding: 3px 9px;
-            """)
+            self.pause_btn.setText(" Пауза")
+            self.pause_btn.setIcon(create_svg_icon(SVG_PAUSE, "#A1A1AA", "#F4F4F5", 13))
+            self.live_badge.setText("LIVE")
+            self.live_badge.setStyleSheet(
+                "background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.30); "
+                "border-radius: 6px; color: #10B981; font-family: 'JetBrains Mono', monospace; "
+                "font-size: 11px; font-weight: 700; padding: 3px 9px;"
+            )
             self._sync_from_hub(force_rebuild=True)
 
     def _toggle_autoscroll(self):
         self._auto_scroll = self.autoscroll_btn.isChecked()
-        self.autoscroll_btn.setText("⬇ Автоскролл: ВКЛ" if self._auto_scroll else "⬇ Автоскролл: ВЫКЛ")
+        self.autoscroll_btn.setText(" Автоскролл: ВКЛ" if self._auto_scroll else " Автоскролл: ВЫКЛ")
         self.autoscroll_btn.setStyleSheet(self._action_btn_css(active=self._auto_scroll))
         if self._auto_scroll:
             self._scroll_to_end()
@@ -722,7 +620,7 @@ class LiveConsolePanel(QWidget):
             return
         try:
             rss_mb = psutil.Process().memory_info().rss / (1024 * 1024)
-            self.noira_state_lbl.setText(f"✨ NoiraLimai: Активна ({rss_mb:.0f} МБ)")
+            self.noira_state_lbl.setText(f"NoiraLimai: Активна ({rss_mb:.0f} МБ)")
         except Exception:
             pass
 
@@ -731,11 +629,11 @@ class LiveConsolePanel(QWidget):
 
             tg_on = global_tg_bot_service.is_running()
             if tg_on:
-                self.tg_state_lbl.setText("✈️ ТГ-бот: Онлайн")
-                self.tg_state_lbl.setStyleSheet(self._pill_badge_css("#38BDF8", "rgba(56, 189, 248, 0.14)"))
+                self.tg_state_lbl.setText("ТГ-бот: Онлайн")
+                self.tg_state_lbl.setStyleSheet(self._pill_badge_css("#10B981", "rgba(16, 185, 129, 0.12)"))
             else:
-                self.tg_state_lbl.setText("✈️ ТГ-бот: Оффлайн")
-                self.tg_state_lbl.setStyleSheet(self._pill_badge_css("#64748B", "rgba(100, 116, 139, 0.12)"))
+                self.tg_state_lbl.setText("ТГ-бот: Оффлайн")
+                self.tg_state_lbl.setStyleSheet(self._pill_badge_css("#71717A", "#121217"))
         except Exception:
             pass
 
@@ -744,11 +642,11 @@ class LiveConsolePanel(QWidget):
 
             dc_on = global_discord_service.is_running()
             if dc_on:
-                self.dc_state_lbl.setText("🎮 Discord-бот: Онлайн")
-                self.dc_state_lbl.setStyleSheet(self._pill_badge_css("#818CF8", "rgba(99, 102, 241, 0.16)"))
+                self.dc_state_lbl.setText("Discord-бот: Онлайн")
+                self.dc_state_lbl.setStyleSheet(self._pill_badge_css("#8B5CF6", "rgba(139, 92, 246, 0.12)"))
             else:
-                self.dc_state_lbl.setText("🎮 Discord-бот: Оффлайн")
-                self.dc_state_lbl.setStyleSheet(self._pill_badge_css("#64748B", "rgba(100, 116, 139, 0.12)"))
+                self.dc_state_lbl.setText("Discord-бот: Оффлайн")
+                self.dc_state_lbl.setStyleSheet(self._pill_badge_css("#71717A", "#121217"))
         except Exception:
             pass
 
@@ -778,17 +676,17 @@ class LiveConsolePanel(QWidget):
         return line
 
     def _update_counters(self, counts: Dict[str, int], shown: int):
-        self.filter_btns["all"].setText(f"🌐 Все ({counts.get('total', 0)})")
-        self.filter_btns["noira"].setText(f"✨ NoiraLimai ({counts.get('noira', 0)})")
+        self.filter_btns["all"].setText(f" Все ({counts.get('total', 0)})")
+        self.filter_btns["noira"].setText(f" NoiraLimai ({counts.get('noira', 0)})")
         if "llm" in self.filter_btns:
-            self.filter_btns["llm"].setText(f"🧠 Логи LLM ({counts.get('llm', 0)})")
-        self.filter_btns["telegram"].setText(f"✈️ ТГ-бот ({counts.get('telegram', 0)})")
-        self.filter_btns["discord"].setText(f"🎮 Discord ({counts.get('discord', 0)})")
-        self.filter_btns["probe"].setText(f"🔌 Пробы ({counts.get('probe', 0)})")
+            self.filter_btns["llm"].setText(f" Логи LLM ({counts.get('llm', 0)})")
+        self.filter_btns["telegram"].setText(f" ТГ-бот ({counts.get('telegram', 0)})")
+        self.filter_btns["discord"].setText(f" Discord ({counts.get('discord', 0)})")
+        self.filter_btns["probe"].setText(f" Пробы ({counts.get('probe', 0)})")
 
         err_cnt = counts.get("errors", 0)
         warn_cnt = counts.get("warnings", 0)
-        self.errors_btn.setText(f"🚨 Ошибки ({err_cnt}" + (f"+{warn_cnt}⚠)" if warn_cnt else ")"))
+        self.errors_btn.setText(f" Ошибки ({err_cnt}" + (f"+{warn_cnt} WARN)" if warn_cnt else ")"))
         self.shown_lbl.setText(f"Показано: {shown}")
 
         if err_cnt != self._last_error_count:
@@ -826,8 +724,8 @@ class LiveConsolePanel(QWidget):
             self.console_view.clear()
             if not filtered:
                 self.console_view.appendHtml(
-                    "<div style='color:#64748B; font-style:italic;'>"
-                    "(Нет событий, подходящих под выбранные фильтры. Нажмите «⚡ Проверить подключения» или дождитесь новых событий.)"
+                    "<div style='color:#71717A; font-style:italic;'>"
+                    "(Нет событий, подходящих под выбранные фильтры. Нажмите «Проверить подключения» или дождитесь новых событий.)"
                     "</div>"
                 )
                 self._last_rendered_seq = 0
@@ -851,14 +749,14 @@ class LiveConsolePanel(QWidget):
         if self._diag_worker and self._diag_worker.isRunning():
             return
         self.probe_btn.setEnabled(False)
-        self.probe_btn.setText("⏳ Проверка...")
+        self.probe_btn.setText(" Проверка...")
         self._diag_worker = ConnectionDiagnosticsWorker(self)
         self._diag_worker.diagnostics_finished.connect(self._on_diagnostics_done)
         self._diag_worker.start()
 
     def _on_diagnostics_done(self):
         self.probe_btn.setEnabled(True)
-        self.probe_btn.setText("⚡ Проверить подключения")
+        self.probe_btn.setText(" Проверить подключения")
         self._refresh_process_badges()
 
     def _copy_console_text(self):

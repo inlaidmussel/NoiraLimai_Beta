@@ -58,11 +58,11 @@ def main():
         "Programs",
     )
     shortcut_targets = [
-        os.path.join(desktop, "NoiraLimai.lnk"),
-        os.path.join(str(project_root), "NoiraLimai.lnk"),
+        os.path.join(desktop, "NoiraLimai v5.0.lnk"),
+        os.path.join(str(project_root), "NoiraLimai v5.0.lnk"),
     ]
     if os.path.isdir(start_menu_dir):
-        shortcut_targets.append(os.path.join(start_menu_dir, "NoiraLimai.lnk"))
+        shortcut_targets.append(os.path.join(start_menu_dir, "NoiraLimai v5.0.lnk"))
 
     for sc_path in shortcut_targets:
         try:
@@ -71,7 +71,7 @@ def main():
             sc.Arguments = target_args
             sc.WorkingDirectory = dest_dir
             sc.IconLocation = f"{dest_ico},0"
-            sc.Description = "NoiraLimai — Помощница для ПК v3.0"
+            sc.Description = "NoiraLimai — Помощница для ПК v5.0"
             sc.Save()
             print("Created shortcut successfully:", sc_path)
         except Exception as sc_exc:

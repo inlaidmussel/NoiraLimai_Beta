@@ -27,6 +27,7 @@ Assistant/app_index.json
 Assistant/custom_commands.json
 Assistant/auto_profiles.json
 Assistant/local_playlists.json
+Assistant/yandex_music_config.json
 
 # 3. Сессии авторизации Telegram (строго конфиденциально!)
 *.session
@@ -59,7 +60,13 @@ Supervisor/@AutomationLog.txt
 startup_debug.txt
 Assistant/startup_debug.txt
 
-# 6. Кэш Python, тесты и виртуальные окружения
+# 6. Кэш Python, тесты, локальные данные и виртуальные окружения
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 __pycache__/
 *.py[cod]
 *$py.class
@@ -75,6 +82,8 @@ tts_venv/
 tts_cache/
 Assistant/tts_cache/
 discordbot/tts_cache/
+music_cache/
+Assistant/music_cache/
 models/
 voices/
 tools/

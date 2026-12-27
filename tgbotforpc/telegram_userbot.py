@@ -48,6 +48,7 @@ try:
 except Exception:
     pass
 
+from shared import read_env_var
 from shared.logging_utils import create_rotating_handler, setup_background_stdio
 from shared.process_utils import run_command_no_shell
 
@@ -63,8 +64,9 @@ IS_BACKGROUND = False
 #  1. ЖЕСТКО ЗАДАННАЯ КОНФИГУРАЦИЯ
 # ─────────────────────────────────────────────────────────────────────────────
 
-TELEGRAM_API_ID   = 2040
-TELEGRAM_API_HASH = "b18441a1ff607e10a989891a5462e627"
+_raw_tg_api_id   = read_env_var("TELEGRAM_API_ID", "").strip()
+TELEGRAM_API_ID   = int(_raw_tg_api_id) if _raw_tg_api_id.isdigit() else 0
+TELEGRAM_API_HASH = read_env_var("TELEGRAM_API_HASH", "").strip()
 SESSION_NAME      = "assistant_session"
 
 MASTER_PASSWORD_DEFAULT = ""

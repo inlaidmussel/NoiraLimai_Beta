@@ -1,0 +1,10 @@
+{
+  "id": "pro_balance",
+  "name": "Noira ProBalance",
+  "version": "1.0.0",
+  "description": "Фоновый диспетчер приоритетов CPU/I/O (Anti-Stutter), усыпление свёрнутых окон, Foreground Boost и авто-переключение схем питания Windows.",
+  "category": "Система",
+  "enabled_by_default": true,
+  "entry": "plugin.py",
+  "class": "ProBalancePlugin"
+}

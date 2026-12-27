@@ -9,8 +9,11 @@ import sys
 import os
 import io
 import time
+import hmac
+import secrets
 import socket
 import threading
+import urllib.parse
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from typing import Optional, List, Tuple
 from PIL import Image
@@ -121,7 +124,7 @@ HTML_PLAYER_TEMPLATE = """<!DOCTYPE html>
         </div>
     </div>
     <div class="stream-container">
-        <img class="stream-img" src="/stream.mjpg" alt="Screen Stream">
+        <img class="stream-img" src="/stream.mjpg?token=__STREAM_TOKEN__" alt="Screen Stream">
     </div>
 </body>
 </html>
@@ -133,14 +136,33 @@ class ScreenStreamHandler(BaseHTTPRequestHandler):
         # Подавляем вывод логов в консоль
         pass
 
+    def _is_authorized(self, parsed) -> bool:
+        expected = getattr(self.server, "auth_token", "") or ""
+        if not expected:
+            return True
+        qs = urllib.parse.parse_qs(parsed.query)
+        provided = (qs.get("token") or [""])[0]
+        return bool(provided) and hmac.compare_digest(provided, expected)
+
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        parsed = urllib.parse.urlsplit(self.path)
+        if not self._is_authorized(parsed):
+            self.send_response(403)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write("403 Forbidden: invalid or missing stream token".encode("utf-8"))
+            return
+
+        route = parsed.path
+        if route in ("/", "/index.html"):
+            tok = urllib.parse.quote(getattr(self.server, "auth_token", "") or "")
+            html_body = HTML_PLAYER_TEMPLATE.replace("__STREAM_TOKEN__", tok)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
-            self.wfile.write(HTML_PLAYER_TEMPLATE.encode("utf-8"))
+            self.wfile.write(html_body.encode("utf-8"))
 
-        elif self.path in ("/stream.mjpg", "/stream"):
+        elif route in ("/stream.mjpg", "/stream"):
             self.send_response(200)
             self.send_header("Age", "0")
             self.send_header("Cache-Control", "no-cache, private")
@@ -191,30 +213,34 @@ class ScreenStreamServer:
         self.httpd: Optional[HTTPServer] = None
         self.thread: Optional[threading.Thread] = None
         self.is_running = False
+        self.auth_token: str = ""
 
     def get_stream_urls(self) -> List[str]:
         """Возвращает список доступных URL для просмотра трансляции (LAN, VPN, Local)."""
+        suffix = f"?token={urllib.parse.quote(self.auth_token)}" if self.auth_token else ""
         urls = []
         try:
             import psutil
             for iface, addrs in psutil.net_if_addrs().items():
                 for addr in addrs:
                     if addr.family == socket.AF_INET and not addr.address.startswith("127."):
-                        urls.append(f"http://{addr.address}:{self.port}/")
+                        urls.append(f"http://{addr.address}:{self.port}/{suffix}")
         except Exception:
             pass
 
         if not urls:
-            urls.append(f"http://localhost:{self.port}/")
+            urls.append(f"http://localhost:{self.port}/{suffix}")
         return urls
 
-    def start(self) -> Tuple[bool, str]:
+    def start(self, require_token: bool = True) -> Tuple[bool, str]:
         if self.is_running:
             return True, f"Сервер уже запущен на порту {self.port}"
 
         try:
+            self.auth_token = secrets.token_urlsafe(16) if require_token else ""
             self.httpd = HTTPServer(("0.0.0.0", self.port), ScreenStreamHandler)
             self.httpd.running = True
+            self.httpd.auth_token = self.auth_token
             self.is_running = True
 
             self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)

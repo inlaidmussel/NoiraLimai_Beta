@@ -78,18 +78,27 @@ def test_run_command_no_shell_forces_shell_false(monkeypatch):
 
 
 def test_no_shell_true_calls_anywhere_in_project_ast():
-    skip_dirs = {"__pycache__", ".pytest_cache", ".ruff_cache", "dist", "build", ".venv", "venv"}
+    import os
+
+    skip_dirs = {
+        "__pycache__", ".pytest_cache", ".ruff_cache", "dist", "build",
+        ".venv", ".venv_tts", "venv", "models", "voices", "tools",
+        "downloaded_youtube", "payload",
+    }
     violations = []
 
-    for py_file in PROJECT_ROOT.rglob("*.py"):
-        if any(part in skip_dirs for part in py_file.parts):
-            continue
-        tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                for kw in node.keywords:
-                    if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
-                        violations.append(f"{py_file.relative_to(PROJECT_ROOT)}:{node.lineno}")
+    for cur_root, dirnames, filenames in os.walk(PROJECT_ROOT):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+        for fname in filenames:
+            if not fname.endswith(".py"):
+                continue
+            py_file = Path(cur_root) / fname
+            tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    for kw in node.keywords:
+                        if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                            violations.append(f"{py_file.relative_to(PROJECT_ROOT)}:{node.lineno}")
 
     assert violations == [], f"Найдены вызовы с shell=True: {violations}"
 

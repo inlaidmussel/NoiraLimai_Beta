@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul
-title Отключение автозагрузки PC Assistant
+title PC Assistant - Disable Autostart
 cd /d "%~dp0"
 
 echo ========================================================
-echo    Удаление PC Assistant из автозагрузки Windows
+echo    Removing PC Assistant from Windows Autostart
 echo ========================================================
 echo.
 
@@ -15,5 +15,5 @@ if exist "PCAssistant.exe" (
 )
 
 echo.
-echo Нажмите любую клавишу для выхода...
+echo Press any key to exit...
 pause >nul

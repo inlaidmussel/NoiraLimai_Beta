@@ -171,7 +171,7 @@ def test_launcher_branding_splash_and_shortcut_contract():
     assert "class NoiraSplashForm" in launcher_cs
     assert "--noira-worker" in launcher_cs
     assert "--noira-splash" in launcher_cs
-    assert "[MTAThread]" in launcher_cs
+    assert "[STAThread]" in launcher_cs
     assert "Py_Main" in launcher_cs
     assert "PerMonitorV2" in manifest
     assert exe_path.exists()

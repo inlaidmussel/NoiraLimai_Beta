@@ -37,11 +37,12 @@ class AIWorker(QThread):
     stream_finished = Signal()
     response_ready = Signal(dict)
 
-    def __init__(self, prompt: str, ai_core: AssistantAICore, input_mode: str = "text"):
+    def __init__(self, prompt: str, ai_core: AssistantAICore, input_mode: str = "text", image_path: str = ""):
         super().__init__()
         self.prompt = prompt.strip()
         self.ai_core = ai_core
         self.input_mode = (input_mode or "text").strip().lower()
+        self.image_path = str(image_path or "").strip()
 
     def run(self):
         _attach_interactive_desktop()
@@ -59,12 +60,24 @@ class AIWorker(QThread):
             self.chunk_received.emit(chunk)
 
         try:
-            res = self.ai_core.process_query(
-                self.prompt,
-                gemini_api_key=api_key,
-                on_chunk=_on_chunk,
-                input_mode=self.input_mode,
-            )
+            prompt_eff = self.prompt
+            if self.image_path and Path(self.image_path).exists():
+                prompt_eff = f"{prompt_eff}\n\n[Прикреплённое изображение: {self.image_path}]"
+            try:
+                res = self.ai_core.process_query(
+                    prompt_eff,
+                    gemini_api_key=api_key,
+                    on_chunk=_on_chunk,
+                    input_mode=self.input_mode,
+                    image_path=self.image_path or None,
+                )
+            except TypeError:
+                res = self.ai_core.process_query(
+                    prompt_eff,
+                    gemini_api_key=api_key,
+                    on_chunk=_on_chunk,
+                    input_mode=self.input_mode,
+                )
             intent = res.get("intent", "OFFLINE") if isinstance(res, dict) else "UNKNOWN"
             emit_event("noira", "SUCCESS", "AIWorker", f"Запрос обработан ({intent})")
         except Exception as exc:

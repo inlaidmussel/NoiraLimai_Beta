@@ -119,6 +119,9 @@ class ComputerSettings:
     limai_model_key: str = "qwen2.5-3b-q4_k_m"
     limai_device_mode: str = "auto"
     mp3_player_volume: int = 75
+    hud_enabled: bool = False
+    hud_pos_x: int = -1
+    hud_pos_y: int = -1
     last_modified: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -151,10 +154,13 @@ class ComputerSettings:
             "alert_cpu_temp_c": max(60, min(115, int(self.alert_cpu_temp_c))),
             "alert_gpu_temp_c": max(55, min(110, int(self.alert_gpu_temp_c))),
             "alert_disk_free_gb": round(_clamp_float(self.alert_disk_free_gb, 1.0, 100.0, 5.0), 1),
-            "ai_engine": str(self.ai_engine if self.ai_engine in {"limai", "gemini"} else "gemini"),
+            "ai_engine": str(self.ai_engine if self.ai_engine in {"limai", "gemini", "gemini_web"} else "gemini"),
             "limai_model_key": str(self.limai_model_key or "qwen2.5-3b-q4_k_m"),
             "limai_device_mode": str(self.limai_device_mode if self.limai_device_mode in {"auto", "gpu", "cpu"} else "auto"),
             "mp3_player_volume": max(0, min(100, int(self.mp3_player_volume))),
+            "hud_enabled": bool(self.hud_enabled),
+            "hud_pos_x": int(self.hud_pos_x),
+            "hud_pos_y": int(self.hud_pos_y),
             "last_modified": self.last_modified
         }
 
@@ -188,7 +194,7 @@ class ComputerSettings:
         wm = raw_wm if raw_wm in {"tiny", "base", "small", "medium"} else "base"
 
         raw_ai = str(data.get("ai_engine", "gemini") or "gemini").strip().lower()
-        ai_eng = raw_ai if raw_ai in {"limai", "gemini"} else "gemini"
+        ai_eng = raw_ai if raw_ai in {"limai", "gemini", "gemini_web"} else "gemini"
         raw_ldev = str(data.get("limai_device_mode", "auto") or "auto").strip().lower()
         l_dev = raw_ldev if raw_ldev in {"auto", "gpu", "cpu"} else "auto"
 
@@ -225,6 +231,9 @@ class ComputerSettings:
             limai_model_key=str(data.get("limai_model_key", "qwen2.5-3b-q4_k_m") or "qwen2.5-3b-q4_k_m").strip(),
             limai_device_mode=l_dev,
             mp3_player_volume=max(0, min(100, int(data.get("mp3_player_volume", 75) or 75))),
+            hud_enabled=bool(data.get("hud_enabled", False)),
+            hud_pos_x=int(data.get("hud_pos_x", -1) if data.get("hud_pos_x", -1) is not None else -1),
+            hud_pos_y=int(data.get("hud_pos_y", -1) if data.get("hud_pos_y", -1) is not None else -1),
             last_modified=data.get("last_modified", "")
         )
 
@@ -463,7 +472,7 @@ class SettingsManager:
         self._settings = self._load()
         if ai_engine is not None:
             ae = str(ai_engine).strip().lower()
-            self._settings.ai_engine = ae if ae in {"limai", "gemini"} else "gemini"
+            self._settings.ai_engine = ae if ae in {"limai", "gemini", "gemini_web"} else "gemini"
         if limai_model_key is not None:
             self._settings.limai_model_key = str(limai_model_key).strip() or "qwen2.5-3b-q4_k_m"
         if limai_device_mode is not None:
@@ -481,6 +490,32 @@ class SettingsManager:
         self._settings.mp3_player_volume = val
         self._save(self._settings)
         return val
+
+    def get_hud_settings(self, reload_from_disk: bool = False) -> Dict[str, Any]:
+        if reload_from_disk:
+            self.reload()
+        return {
+            "hud_enabled": bool(getattr(self._settings, "hud_enabled", False)),
+            "hud_pos_x": int(getattr(self._settings, "hud_pos_x", -1)),
+            "hud_pos_y": int(getattr(self._settings, "hud_pos_y", -1)),
+        }
+
+    def update_hud_settings(
+        self,
+        *,
+        hud_enabled: Optional[bool] = None,
+        hud_pos_x: Optional[int] = None,
+        hud_pos_y: Optional[int] = None,
+    ) -> bool:
+        self._settings = self._load()
+        if hud_enabled is not None:
+            self._settings.hud_enabled = bool(hud_enabled)
+        if hud_pos_x is not None:
+            self._settings.hud_pos_x = int(hud_pos_x)
+        if hud_pos_y is not None:
+            self._settings.hud_pos_y = int(hud_pos_y)
+        self._save(self._settings)
+        return True
 
     def update_stt_settings(self, *, stt_engine: Optional[str] = None, stt_whisper_model: Optional[str] = None) -> bool:
         self._settings = self._load()
@@ -777,8 +812,11 @@ class PCActionEngine:
             after_used = v.used // (1024 * 1024)
             total_ram = v.total // (1024 * 1024)
             pct = v.percent
-        freed_mb = max(0, before_used - after_used) or 120
-        msg = f"Оптимизация оперативной памяти завершена. Высвобождено ~{freed_mb} МБ. Нагрузка RAM: {pct}%."
+        freed_mb = max(0.0, float(before_used - after_used))
+        if freed_mb > 0.0:
+            msg = f"Оптимизация оперативной памяти завершена. Высвобождено ~{freed_mb:.1f} МБ. Нагрузка RAM: {pct}%."
+        else:
+            msg = f"Память уже оптимизирована. Нагрузка RAM: {pct}%."
         return CommandResult(
             success=True,
             action="clean_ram",
@@ -1147,6 +1185,36 @@ class AssistantAICore:
         self.todo_service = TodoService()
         self.scenario_manager = ScenarioManager()
         self.network_service = network_service
+        self.conversation_history: List[Dict[str, str]] = []
+        self._max_history_messages: int = 12
+
+    def clear_history(self) -> None:
+        """Сбрасывает оперативную память контекста диалога и помечает новый чат для Gemini Web."""
+        self.conversation_history.clear()
+        try:
+            from shared.gemini_web_bridge import global_gemini_web_bridge
+            global_gemini_web_bridge.mark_new_chat()
+        except Exception:
+            pass
+
+    def _append_history(self, user_text: str, assistant_text: str) -> None:
+        u_clean = " ".join((user_text or "").strip().split())[:500]
+        a_clean = " ".join((assistant_text or "").strip().split())[:700]
+        if not u_clean or not a_clean:
+            return
+        self.conversation_history.append({"role": "user", "content": u_clean})
+        self.conversation_history.append({"role": "assistant", "content": a_clean})
+        if len(self.conversation_history) > self._max_history_messages:
+            self.conversation_history = self.conversation_history[-self._max_history_messages:]
+
+    def _format_history_for_gemini(self) -> str:
+        if not self.conversation_history:
+            return ""
+        lines = []
+        for item in self.conversation_history[-8:]:
+            who = "Пользователь" if item.get("role") == "user" else "NoiraLimai"
+            lines.append(f"- {who}: {item.get('content', '')[:320]}")
+        return "\n\nКонтекст предыдущих реплик текущего диалога:\n" + "\n".join(lines) + "\n"
 
     @staticmethod
     def _clean_target_item(target: str, triggers: List[str]) -> str:
@@ -1580,6 +1648,23 @@ class AssistantAICore:
                 q_trim,
                 flags=re.IGNORECASE,
             )
+        _local_music_markers = (
+            "noiramusic",
+            "noira music",
+            "ноира мьюзик",
+            "плеер",
+            "mp3",
+            "моя волна",
+            "мою волну",
+            "моей волне",
+        )
+        _explicit_ds_target = bool(
+            cmd_target
+            or re.search(
+                r"(?<!\w)(?:дс|дискорд[аеу]?|discord|войс[аеу]?|воис[аеу]?|voice|голосовом)(?!\w)",
+                l_trim,
+            )
+        )
         if not m_play:
             m_track_play = re.match(
                 r'^(?:включи|поставь|запусти|сыграй|вруби)\s+(?:трек|песню)\s+(.+)$',
@@ -1588,7 +1673,11 @@ class AssistantAICore:
             )
             if m_track_play:
                 cand = m_track_play.group(1).strip().strip('"\'«»')
-                if cand and cand.lower() not in (
+                is_local_exempt = (
+                    not _explicit_ds_target
+                    and any(tok in l_trim for tok in _local_music_markers)
+                )
+                if cand and not is_local_exempt and cand.lower() not in (
                     "дальше", "следующий", "предыдущий", "назад",
                     "в дс", "в дискорд", "в дискорде", "в discord", "в войс", "в войсе", "в voice",
                 ):
@@ -1608,7 +1697,16 @@ class AssistantAICore:
         if cmd_target:
             m_pl = re.match(r'^(?:playlist|pl|плейлист|пл)\s+(.+)$', cmd_target, re.IGNORECASE)
         if not m_pl:
-            m_pl = re.match(r'^(?:(?:включи|поставь|запусти|импортируй|загрузи)\s+(?:плейлист)\s+(.+?)(?:\s+в\s+(?:дс|дискорде|discord|войсе|voice))?|(?:дискорд|discord|дс)\s+(?:плейлист|pl)\s+(.+)|(?:!|/)(?:playlist|pl)\s+(.+))$', q_trim, flags=re.IGNORECASE)
+            m_pl = re.match(r'^(?:(?:включи|поставь|запусти|импортируй|загрузи|добав[ьи](?:ть)?)\s+(?:плейлист)\s+(.+?)(?:\s+в\s+(?:дс|дискорд[е]?|discord|войс[е]?|voice))?|(?:дискорд|discord|дс)\s+(?:плейлист|pl)\s+(.+)|(?:!|/)(?:playlist|pl)\s+(.+))$', q_trim, flags=re.IGNORECASE)
+        if m_pl and (
+            any(tok in l_trim for tok in _local_music_markers)
+            or (
+                "music.yandex." in l_trim
+                and not cmd_target
+                and not re.search(r"(?<!\w)(?:дс|дискорд[аеу]?|discord|войс[аеу]?|voice)(?!\w)|(?:^|\s)[!/]pl(?:\s|$)", l_trim)
+            )
+        ):
+            m_pl = None
         if m_pl:
             pl_name = (m_pl.group(1) or m_pl.group(2) or m_pl.group(3) or "").strip()
             if pl_name.lower().startswith(("http://", "https://")):
@@ -2043,6 +2141,10 @@ class AssistantAICore:
         "OPEN_URL": [
             "Проверка и нормализация URL-адреса (`https://...`) и открытие в браузере по умолчанию.",
         ],
+        "BROWSER_MEDIA_PLAY": [
+            "Разбор целевого домена/категории контента и очистка поискового запроса.",
+            "Поиск 1-го релевантного результата (или страницы поиска на площадке) и открытие в основном браузере.",
+        ],
         "GOOGLE_SEARCH": [
             "Формирование URL-кодированного поискового запроса Google и открытие вкладки браузера.",
         ],
@@ -2372,6 +2474,7 @@ class AssistantAICore:
             "EMPTY_RECYCLE": "Корзина очищена.",
             "SCREENSHOT": "Скриншот сохранён в Загрузки.",
             "OPEN_URL": "Открыла сайт в браузере.",
+            "BROWSER_MEDIA_PLAY": "Включаю в браузере.",
             "CREATE_FOLDER": "Папка создана на рабочем столе.",
             "CREATE_FILE": "Файл создан на рабочем столе.",
             "TODO_CREATE": "Напоминание добавлено.",
@@ -2509,6 +2612,9 @@ class AssistantAICore:
             on_chunk=on_chunk,
             input_mode=resolved_mode,
         )
+        intent_name = str(raw_res.get("intent") or "")
+        if intent_name not in ("CLEAR_HISTORY", "ERROR") and raw_res.get("text"):
+            self._append_history(clean_query, str(raw_res.get("text") or ""))
         adapted = self._adapt_result_for_input_mode(raw_res, resolved_mode, clean_query=clean_query)
         if (
             on_chunk
@@ -2577,9 +2683,13 @@ class AssistantAICore:
                     "action_result": {"status": "error", "command_id": matched_cmd.id, "scenario": target_val},
                 }
             all_ok, step_res = self.scenario_manager.execute_scenario(sc)
+            formatted_steps = [
+                f"• {'✅' if ok else '⚠️'} **{b.get_type_label()}:** {msg}"
+                for b, ok, msg in step_res
+            ]
             return {
                 "intent": "CUSTOM_COMMAND",
-                "text": f"⚡ **Сценарий по команде «{matched_cmd.name}» ({sc.name}):**\n\n" + "\n".join(step_res),
+                "text": f"⚡ **Сценарий по команде «{matched_cmd.name}» ({sc.name}):**\n\n" + ("\n".join(formatted_steps) if formatted_steps else "В сценарии нет активных шагов."),
                 "action_result": {"status": "success" if all_ok else "partial", "command_id": matched_cmd.id, "scenario": sc.name},
             }
 
@@ -2659,13 +2769,145 @@ class AssistantAICore:
         if sc is not None:
             self.scenario_manager.execute_scenario(sc)
 
+    def _ai_resolve_browser_domain(self, remainder: str, gemini_api_key: Optional[str] = None) -> Optional[Dict[str, str]]:
+        """Гибридный fallback: уточняет домен и поисковый запрос через активную LLM только при нестандартной фразе."""
+        prompt = (
+            "Выдели из запроса пользователя целевой домен сайта (например youtube.com, twitch.tv, rutube.ru) "
+            "и короткий поисковый запрос. Верни ТОЛЬКО JSON вида "
+            '{"domain":"example.com","search_query":"..."}. '
+            f"Запрос: {remainder}"
+        )
+        raw_reply = ""
+        try:
+            ai_cfg = self.settings_mgr.get_ai_settings()
+            eng = ai_cfg.get("ai_engine", "gemini")
+            if eng == "gemini" and gemini_api_key:
+                from google import genai
+                client = genai.Client(api_key=gemini_api_key)
+                resp = client.models.generate_content(model=ai_cfg.get("gemini_model", "gemini-2.5-flash"), contents=prompt)
+                raw_reply = getattr(resp, "text", "") or ""
+            elif eng == "limai":
+                from shared.local_llm import global_limai_engine
+                if global_limai_engine.is_loaded():
+                    raw_reply = global_limai_engine.generate_reply(prompt, max_tokens=120) or ""
+        except Exception:
+            return None
+
+        if not raw_reply:
+            return None
+        m_json = re.search(r"\{[^{}]+\}", raw_reply, re.DOTALL)
+        if not m_json:
+            return None
+        try:
+            data = json.loads(m_json.group(0))
+            if isinstance(data, dict):
+                return {
+                    "domain": str(data.get("domain") or "").strip(),
+                    "search_query": str(data.get("search_query") or "").strip(),
+                }
+        except Exception:
+            pass
+        return None
+
+    def _process_v41_browser_media_intent(
+        self,
+        query: str,
+        gemini_api_key: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Обрабатывает команду «включи в браузере <площадка/категория> <запрос>» (v4.1)."""
+        from shared.browser_media_launcher import extract_browser_media_remainder, global_browser_media_launcher
+
+        if extract_browser_media_remainder(query) is None:
+            return None
+
+        res = global_browser_media_launcher.execute(
+            query,
+            ai_fallback_fn=lambda rem: self._ai_resolve_browser_domain(rem, gemini_api_key=gemini_api_key),
+            open_browser=True,
+        )
+        if not res:
+            return None
+
+        site_label = res.get("site_label") or res.get("domain") or "Браузер"
+        sq = res.get("search_query") or ""
+        url = res.get("url") or ""
+        mode_note = res.get("mode_note") or "открыто в браузере"
+        return {
+            "intent": "BROWSER_MEDIA_PLAY",
+            "text": (
+                f"🌐 **Включаю в браузере ({site_label}):**\n\n"
+                f"• **Запрос:** «{sq or site_label}»\n"
+                f"• **Действие:** {mode_note}\n"
+                f"• **Ссылка:** {url}"
+            ),
+            "action_result": {
+                "status": "success",
+                "site": site_label,
+                "domain": res.get("domain"),
+                "query": sq,
+                "url": url,
+                "is_direct": bool(res.get("is_direct")),
+            },
+        }
+
+    def _execute_gemini_web_prompt(
+        self,
+        prompt_text: str,
+        *,
+        new_chat: bool = False,
+        on_chunk: Optional[Callable[[str], None]] = None,
+    ) -> Dict[str, Any]:
+        """Общий путь отправки запроса напрямую в Google AI Pro (Gemini Web)."""
+        from shared.gemini_web_bridge import global_gemini_web_bridge
+
+        headless = True
+        try:
+            gw_cfg = global_integrations_mgr.get_gemini_web()
+            headless = bool(gw_cfg.get("headless", True))
+            if gw_cfg.get("account_key"):
+                global_gemini_web_bridge.set_account(gw_cfg.get("account_key", "custom"), gw_cfg.get("account_email", ""))
+        except Exception:
+            pass
+
+        if on_chunk:
+            on_chunk("🌐 Отправляю запрос в Google AI Pro (Gemini Web)...\n")
+            self._streamed_chunks_emitted = True
+
+        web_res = global_gemini_web_bridge.send_prompt(prompt_text, new_chat=new_chat, headless=headless)
+        if web_res.get("ok"):
+            media_path = web_res.get("media_path")
+            reply_txt = str(web_res.get("text") or "Готово!")
+            return {
+                "intent": "GEMINI_WEB_RESPONSE",
+                "text": reply_txt,
+                "media_path": media_path,
+                "action_result": {
+                    "engine": "gemini_web",
+                    "status": "success",
+                    "file_path": media_path,
+                },
+                "gemini_status": "ready",
+            }
+        web_err = str(web_res.get("error") or "Ошибка обращения к Google AI Pro (Web).")
+        return {
+            "intent": "GENERAL_CHAT",
+            "text": (
+                f"⚠️ **Google AI Pro (Gemini Web):** {web_err}\n\n"
+                "Проверьте привязку аккаунта во вкладке **«Интеграции» → «6. Google AI Pro»** "
+                "или переключите режим в шапке на **🧠 Limai** / **✨ API**."
+            ),
+            "action_result": {"engine": "gemini_web", "status": "error", "error": web_err},
+            "gemini_status": str(web_res.get("status") or "error"),
+            "gemini_error": web_err,
+        }
+
     def _process_v30_intent(self, query: str, lower: str) -> Optional[Dict[str, Any]]:
         """Локальный разбор команд v3.0 (MP3-плеер, скачивание с YouTube, поиск файлов) без нагрузки на LLM."""
         q_trim = (query or "").strip()
         l_trim = (lower or "").strip()
 
-        # 1. Встроенный MP3-плеер Ноиры
-        if any(k in l_trim for k in ["громкость плеера", "громкость mp3", "звук плеера"]):
+        # 1. Встроенный плеер NoiraMusic
+        if any(k in l_trim for k in ["громкость плеера", "громкость mp3", "звук плеера", "громкость noiramusic"]):
             m_vol = re.search(r"(\d{1,3})", l_trim)
             if m_vol:
                 vol = max(0, min(100, int(m_vol.group(1))))
@@ -2673,6 +2915,29 @@ class AssistantAICore:
                 ok, msg = get_global_local_player().handle_remote_command("volume", vol)
                 self.settings_mgr.set_mp3_volume(vol)
                 return {"intent": "MP3_PLAYER", "text": f"🔊 {msg}", "action_result": {"success": ok, "volume": vol}}
+
+        if (
+            l_trim in ("моя волна", "мою волну")
+            or any(k in l_trim for k in [
+                "включи мою волну", "запусти мою волну", "поставь мою волну",
+                "включи ноира мьюзик", "запусти ноира мьюзик",
+                "включи noiramusic", "запусти noiramusic",
+                "включи noira music", "запусти noira music",
+            ])
+        ):
+            from local_music_player import get_global_local_player
+            ok, msg = get_global_local_player().start_wave()
+            return {"intent": "MP3_PLAYER", "text": f"✦ {msg}", "action_result": {"success": ok, "action": "wave"}}
+
+        if any(k in l_trim for k in ["дизлайк треку", "пропусти трек", "не нравится трек"]):
+            from local_music_player import get_global_local_player
+            ok, msg = get_global_local_player().dislike_and_skip_current_track()
+            return {"intent": "MP3_PLAYER", "text": f"👎 {msg}", "action_result": {"success": ok, "action": "dislike"}}
+
+        if any(k in l_trim for k in ["лайк треку", "поставь лайк", "мне нравится этот трек"]):
+            from local_music_player import get_global_local_player
+            ok, msg = get_global_local_player().like_current_track()
+            return {"intent": "MP3_PLAYER", "text": f"♥ {msg}", "action_result": {"success": ok, "action": "like"}}
 
         if any(k in l_trim for k in [
             "включи мой плеер", "включи плеер", "запусти плеер", "включи mp3 плеер",
@@ -2697,6 +2962,43 @@ class AssistantAICore:
             ok, msg = get_global_local_player().handle_remote_command("prev")
             return {"intent": "MP3_PLAYER", "text": f"⏮ {msg}", "action_result": {"success": ok}}
 
+        # 1.5 Импорт плейлиста / альбома Яндекс.Музыки в NoiraMusic
+        from yandex_music_importer import extract_yandex_music_url, fetch_yandex_playlist, make_stream_entry
+        ym_url = extract_yandex_music_url(q_trim)
+        if ym_url and any(k in l_trim for k in ["импорт", "добав", "загруз", "перенес", "плейлист", "плеер", "музык", "включ"]):
+            res = fetch_yandex_playlist(ym_url)
+            if not res.get("ok"):
+                return {
+                    "intent": "MP3_PLAYER",
+                    "text": f"⚠️ **Яндекс.Музыка → NoiraMusic:** {res.get('error')}",
+                    "action_result": {"success": False, "requires_login": bool(res.get("requires_login")), "url": ym_url},
+                }
+            pl_name = str(res.get("title") or "Яндекс.Музыка").strip()
+            raw_tracks = res.get("tracks") or []
+            entries = [
+                make_stream_entry(t["title"], t.get("query") or t["title"], ym_url)
+                for t in raw_tracks
+                if t.get("title")
+            ]
+            from local_music_player import get_global_local_player
+            ctrl = get_global_local_player()
+            ctrl.store.create_playlist(pl_name)
+            added = ctrl.store.add_entries(pl_name, entries)
+            ctrl.store.set_active_playlist(pl_name)
+            ctrl.store.set_playlist_source(pl_name, ym_url)
+            if "включ" in l_trim and entries:
+                ctrl.play_index(0)
+            return {
+                "intent": "MP3_PLAYER",
+                "text": (
+                    f"🎵 **Плейлист Яндекс.Музыки импортирован в NoiraMusic!**\n\n"
+                    f"• **Плейлист:** «{pl_name}»\n"
+                    f"• **Добавлено треков:** {added} (всего {len(entries)})\n"
+                    f"• Откройте раздел **«NoiraMusic»** для прослушивания или скачивания в MP3 оффлайн."
+                ),
+                "action_result": {"success": True, "playlist": pl_name, "added": added, "total": len(entries)},
+            }
+
         # 2. Загрузчик YouTube -> downloaded_youtube/
         from youtube_downloader import download_youtube, extract_youtube_url
         yt_url = extract_youtube_url(q_trim)
@@ -2716,6 +3018,146 @@ class AssistantAICore:
                 "text": f"❌ Не удалось скачать видео с YouTube: {res.get('error')}",
                 "action_result": {"success": False, "error": res.get("error")},
             }
+
+        return None
+
+    def _process_v31_intent(self, query: str, lower: str) -> Optional[Dict[str, Any]]:
+        """Локальные команды v3.1: сброс контекста диалога, сводка дня, быстрый поиск/открытие файлов."""
+        l_trim = (lower or "").strip()
+
+        # 1. Очистка памяти контекста диалога
+        if any(k in l_trim for k in (
+            "новый диалог", "сбрось контекст", "очисти память диалога",
+            "забудь разговор", "начни диалог заново", "сброс диалога"
+        )):
+            self.clear_history()
+            return {
+                "intent": "CLEAR_HISTORY",
+                "text": "🧹 **Контекст диалога очищен.** Начинаем разговор с чистого листа!",
+                "action_result": {"status": "success", "cleared": True},
+            }
+
+        # 2. Единая «Сводка дня / Доброе утро»
+        if any(k in l_trim for k in (
+            "сводка дня", "доброе утро", "утренний брифинг", "дневной брифинг", "что на сегодня"
+        )):
+            parts: List[str] = ["☀️ **Сводка дня от NoiraLimai:**\n"]
+            try:
+                dto = self.weather_service.get_weather_for_query("")
+                if dto:
+                    parts.append(f"• {dto.emoji} **Погода ({dto.ru_name}):** `{dto.formatted_temp}`, {dto.condition}, ветер {round(dto.wind_speed_ms)} м/с")
+            except Exception:
+                pass
+            try:
+                rates = self.rates_service.get_rates()
+                usd = rates.get("usd_rub") or rates.get("implied_usd")
+                eur = rates.get("eur_rub") or rates.get("implied_eur")
+                btc = rates.get("btc_usd")
+                rate_bits = []
+                if usd:
+                    rate_bits.append(f"USD `{usd} ₽`")
+                if eur:
+                    rate_bits.append(f"EUR `{eur} ₽`")
+                if btc:
+                    rate_bits.append(f"BTC `${btc}`")
+                if rate_bits:
+                    parts.append("• 💱 **Курсы:** " + " • ".join(rate_bits))
+            except Exception:
+                pass
+            try:
+                tasks = self.todo_service.get_all_tasks()
+                active_cnt = sum(1 for t in tasks if getattr(t, "is_active", True))
+                if tasks:
+                    top_titles = ", ".join(f"«{t.title}»" for t in tasks[:3])
+                    parts.append(f"• 📋 **Дела и напоминания:** всего {len(tasks)} (активных: {active_cnt}) — {top_titles}")
+                else:
+                    parts.append("• 📋 **Дела и напоминания:** список дел пока пуст")
+            except Exception:
+                pass
+            try:
+                snap = self.telemetry.get_snapshot()
+                parts.append(
+                    f"• 💻 **Состояние ПК:** CPU `{snap.cpu_percent:.0f}%`, RAM `{snap.ram_percent:.0f}%`, "
+                    f"диск C: свободно `{snap.disk_c_free_gb} ГБ`"
+                )
+            except Exception:
+                pass
+            return {
+                "intent": "DAILY_BRIEFING",
+                "text": "\n".join(parts),
+                "action_result": {"status": "success"},
+            }
+
+        # 3. Быстрый локальный поиск / открытие папки файла без LLM
+        m_find = re.match(
+            r"^(?:найди\s+файл|поищи\s+файл|где\s+файл|открой\s+папку\s+с(?:\s+файлом)?)\s+(.+)$",
+            (query or "").strip(),
+            flags=re.IGNORECASE,
+        )
+        if m_find:
+            raw_q = m_find.group(1).strip(" \"'«».,!?").lower()
+            want_open_folder = l_trim.startswith("открой папку")
+            if raw_q:
+                search_roots: List[Path] = []
+                custom_dl = os.environ.get("NOIRA_DOWNLOADS_DIR", "").strip().strip('"')
+                if custom_dl:
+                    search_roots.append(Path(os.path.expandvars(custom_dl)))
+                for sub in ("Downloads", "Desktop", "Documents"):
+                    p = Path.home() / sub
+                    if p.exists() and p not in search_roots:
+                        search_roots.append(p)
+
+                matches: List[Path] = []
+                t_deadline = time.monotonic() + 2.5
+                for root_dir in search_roots:
+                    if not root_dir.exists() or time.monotonic() > t_deadline:
+                        continue
+                    try:
+                        for cur_root, dirnames, filenames in os.walk(str(root_dir)):
+                            if time.monotonic() > t_deadline or len(matches) >= 12:
+                                break
+                            rel_depth = len(Path(cur_root).relative_to(root_dir).parts)
+                            if rel_depth >= 3:
+                                dirnames[:] = []
+                            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in {"node_modules", "__pycache__", ".git", ".venv"}]
+                            for fn in filenames:
+                                if raw_q in fn.lower():
+                                    matches.append(Path(cur_root) / fn)
+                                    if len(matches) >= 12:
+                                        break
+                    except Exception:
+                        continue
+
+                matches.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+                top_matches = matches[:6]
+                if not top_matches:
+                    return {
+                        "intent": "FIND_FILES",
+                        "text": f"🔍 Файлы по запросу **«{raw_q}»** в Загрузках, Документах и на Рабочем столе не найдены.",
+                        "action_result": {"status": "not_found", "query": raw_q, "matches": []},
+                    }
+
+                if want_open_folder and os.name == "nt":
+                    try:
+                        subprocess.Popen(["explorer.exe", f"/select,{top_matches[0]}"], shell=False)
+                    except Exception:
+                        pass
+
+                lines = [f"📁 **Найдено файлов по запросу «{raw_q}» ({len(top_matches)}):**\n"]
+                for fp in top_matches:
+                    try:
+                        sz_kb = round(fp.stat().st_size / 1024.0, 1)
+                        sz_s = f"{sz_kb} КБ" if sz_kb < 1024 else f"{sz_kb / 1024.0:.1f} МБ"
+                    except Exception:
+                        sz_s = "—"
+                    lines.append(f"• `{fp.name}` ({sz_s}) — `{fp}`")
+                if want_open_folder:
+                    lines.append(f"\n📂 Открыла папку с файлом `{top_matches[0].name}` в Проводнике.")
+                return {
+                    "intent": "FIND_FILES",
+                    "text": "\n".join(lines),
+                    "action_result": {"status": "success", "query": raw_q, "matches": [str(p) for p in top_matches]},
+                }
 
         return None
 
@@ -2753,10 +3195,22 @@ class AssistantAICore:
             return {"intent": "DISCORD_PLAY", "text": f"🎵 {msg}", "action_result": {"success": ok}}
         if cmd == "MP3_CONTROL":
             from local_music_player import get_global_local_player
-            act = (target or "play").strip()
-            arg = None
+            act = (target or "play").strip().lower()
+            arg: Any = None
             if ":" in act:
                 act, arg = act.split(":", 1)
+                act = act.strip().lower()
+                arg = arg.strip()
+            if act == "mute" and arg is not None:
+                if arg in ("false", "0", "off", "no", "выкл", "unmute"):
+                    arg = False
+                elif arg in ("true", "1", "on", "yes", "вкл", "mute"):
+                    arg = True
+            elif act == "volume" and arg is not None:
+                try:
+                    arg = int(arg)
+                except (TypeError, ValueError):
+                    pass
             ok, msg = get_global_local_player().handle_remote_command(act, arg)
             return {"intent": "MP3_PLAYER", "text": f"🎵 {msg}", "action_result": {"success": ok}}
         if cmd == "YT_DOWNLOAD" and target:
@@ -3158,6 +3612,43 @@ class AssistantAICore:
                 }
             }
 
+        # 0.00012 Прямая команда /gemini — общение с Google AI Pro независимо от активного переключателя в шапке
+        m_gemini = re.match(r"^(?:/|!)?gemini(?:\s*[:\-—]\s*|\s+(.*)|$)$", query.strip(), re.IGNORECASE | re.DOTALL)
+        if m_gemini and (query.strip().lower().startswith(("/gemini", "!gemini"))):
+            tail = (m_gemini.group(1) or "").strip() if m_gemini.lastindex else ""
+            if ":" in query[:12] and not tail:
+                tail = query.split(":", 1)[1].strip()
+            low_tail = tail.lower()
+            if not tail:
+                from shared.gemini_web_bridge import global_gemini_web_bridge
+                acct = global_gemini_web_bridge.account_email or global_gemini_web_bridge.account_key
+                linked = global_gemini_web_bridge.has_saved_profile()
+                st_line = f"активен профиль `{acct}`" if linked else "профиль ещё не привязан (вкладка «Интеграции» → 6. Google AI Pro)"
+                return {
+                    "intent": "GEMINI_WEB_RESPONSE",
+                    "text": (
+                        "🌐 **Команда `/gemini` — прямой диалог с Google AI Pro:**\n\n"
+                        "• `/gemini <запрос>` — отправить текст, генерацию картинки или видео напрямую в Gemini Pro\n"
+                        "• `/gemini new [запрос]` — начать новый чат в Gemini Pro\n\n"
+                        f"Статус: {st_line}."
+                    ),
+                    "action_result": {"engine": "gemini_web", "status": "info"},
+                }
+            if low_tail in ("new", "новый", "reset", "сброс"):
+                from shared.gemini_web_bridge import global_gemini_web_bridge
+                global_gemini_web_bridge.mark_new_chat()
+                return {
+                    "intent": "GEMINI_WEB_RESPONSE",
+                    "text": "✨ Следующий запрос через `/gemini` начнёт новый диалог в Google AI Pro.",
+                    "action_result": {"engine": "gemini_web", "status": "new_chat"},
+                }
+            use_new = False
+            m_new = re.match(r"^(?:new|новый)\s+(.+)$", tail, re.IGNORECASE | re.DOTALL)
+            if m_new:
+                use_new = True
+                tail = m_new.group(1).strip()
+            return self._execute_gemini_web_prompt(tail, new_chat=use_new, on_chunk=on_chunk)
+
         # 0.00015 User Custom Commands (Макросы пользователя)
         if not _skip_custom:
             matched_custom = global_custom_commands.find_match(query)
@@ -3169,6 +3660,11 @@ class AssistantAICore:
                     input_mode=input_mode,
                 )
 
+        # 0.00018 Нововведения v4.1 («включи в браузере <домен/категория> <запрос>»)
+        v41_res = self._process_v41_browser_media_intent(query, gemini_api_key=gemini_api_key)
+        if v41_res:
+            return v41_res
+
         # 0.0002 Discord Bridge Intent (Desktop -> Discord Bot)
         ds_res = self._process_discord_intent(query, lower)
         if ds_res:
@@ -3179,10 +3675,15 @@ class AssistantAICore:
         if v21_res:
             return v21_res
 
-        # 0.00035 Нововведения v3.0 (YouTube Загрузчик, MP3-плеер, быстрый поиск файлов)
+        # 0.00035 Нововведения v3.0 (YouTube Загрузчик, MP3-плеер)
         v30_res = self._process_v30_intent(query, lower)
         if v30_res:
             return v30_res
+
+        # 0.00038 Нововведения v3.1 (Сброс контекста, Сводка дня, Быстрый поиск файлов)
+        v31_res = self._process_v31_intent(query, lower)
+        if v31_res:
+            return v31_res
 
         # 0.001 Screenshot Intent (Снимок экрана)
         make_screen_triggers = [
@@ -4219,14 +4720,14 @@ class AssistantAICore:
 
         # 0.018 Windows Autostart Intent («Включи автозагрузку», «Выключи автозагрузку», «Статус автозагрузки»)
         if any(k in lower for k in ["включи автозагрузку", "включить автозагрузку", "добавь в автозагрузку"]):
-            ok, msg = global_tg_bot_service.enable_windows_autostart()
+            ok, msg = global_tg_bot_service.set_windows_autostart(True)
             return {
                 "intent": "ENABLE_AUTOSTART",
                 "text": f"🚀 **Автозагрузка Windows:**\n\n{'✅ Бот добавлен в автозагрузку Windows (запуск в фоне при включении ПК).' if ok else f'⚠️ Ошибка: {msg}'}",
                 "action_result": {"status": "success" if ok else "error", "message": msg}
             }
         elif any(k in lower for k in ["выключи автозагрузку", "выключить автозагрузку", "убери из автозагрузки", "отключи автозагрузку"]):
-            ok, msg = global_tg_bot_service.disable_windows_autostart()
+            ok, msg = global_tg_bot_service.set_windows_autostart(False)
             return {
                 "intent": "DISABLE_AUTOSTART",
                 "text": f"🚀 **Автозагрузка Windows:**\n\n{'❌ Бот удален из автозагрузки Windows.' if ok else f'⚠️ Ошибка: {msg}'}",
@@ -5121,7 +5622,7 @@ class AssistantAICore:
             "удали", "удалить", "удаление", "сотри", "стереть", "стирание", "снеси", "снести",
             "деинсталлируй", "деинсталлировать", "деинсталляция", "delete", "remove", "uninstall"
         ])
-        if is_delete and not any(k in lower for k in ["ram", "оперативн", "кэш ram", "кэш памяти", "буфер", "сообщени"]):
+        if is_delete and not re.search(r"\bram\b", lower) and not any(k in lower for k in ["оперативн", "кэш памяти", "буфер", "сообщени"]):
             del_patterns = [
                 r'(?:удали|удалить|сотри|стереть|снеси|снести|деинсталлируй|деинсталлировать|delete|remove|uninstall)\s+(?:файл|папку|программу|приложение|утилиту|игру)?\s*([a-zA-Z0-9_\-\.\:\/\\\u0400-\u04FF\s]+)',
                 r'([a-zA-Z0-9_\-\.\:\/\\\u0400-\u04FF\s]+)\s+(?:удали|удалить|сотри|стереть|снеси|снести|деинсталлируй|деинсталлировать|удаление)'
@@ -5170,7 +5671,7 @@ class AssistantAICore:
                         }
 
         # 1. Action Intent: RAM cleanup
-        if "ram" in lower or ("очист" in lower and "памят" in lower) or "кэш ram" in lower:
+        if re.search(r"\bram\b", lower) or ("очист" in lower and "памят" in lower):
             cmd_res = self.action_engine.clean_ram()
             return {
                 "intent": "CLEAN_RAM",
@@ -5510,7 +6011,7 @@ class AssistantAICore:
             "курс", "доллар", "евро", "биткоин", "биток", "btc", "usd", "eur",
             "валют", "котировк", "цена биткоина", "стоимость биткоина", "крипт",
             "курс рубля", "сколько стоит", "почем", "почём", "бакс"
-        ]) and not any(w in lower for w in ["новост", "что там с", "статус", "диск", "ram", "памят"])
+        ]) and not re.search(r"\bram\b", lower) and not any(w in lower for w in ["новост", "что там с", "статус", "диск", "памят"])
         if is_rates:
             card_text = self.rates_service.format_rates_card(query)
             return {
@@ -5540,9 +6041,12 @@ class AssistantAICore:
                 "action_result": self.network_service.get_external_ip_info()
             }
 
-        # 9. Активная LLM v3.0 («Limai» локальная 1-3B или «Google Gemini API»)
+        # 9. Активная LLM v4.0 («Limai» локальная 1-3B, «Google Gemini API» или «Google AI Pro Web»)
         ai_cfg = self.settings_mgr.get_ai_settings()
         active_engine = ai_cfg.get("ai_engine", "gemini")
+
+        if active_engine == "gemini_web":
+            return self._execute_gemini_web_prompt(query, on_chunk=on_chunk)
 
         if active_engine == "limai":
             from shared.local_llm import global_limai_engine
@@ -5565,12 +6069,21 @@ class AssistantAICore:
                 except Exception:
                     pass
 
+            try:
+                from contextual_memory import get_contextual_memory
+                mem_ctx = get_contextual_memory().build_llm_context_block()
+                if mem_ctx:
+                    ctx_parts.append(mem_ctx)
+            except Exception:
+                pass
+
             limai_res = global_limai_engine.process_user_query(
                 query,
                 preferred_model_key=ai_cfg.get("limai_model_key", "qwen2.5-3b-q4_k_m"),
                 user_name=user_name,
                 comp_name=comp_name,
                 context_hints="\n".join(ctx_parts),
+                history=list(self.conversation_history),
                 input_mode=input_mode,
                 force_device=ai_cfg.get("limai_device_mode", "auto"),
                 on_chunk=on_chunk,
@@ -5657,6 +6170,14 @@ class AssistantAICore:
                     w_summary = self.weather_service.get_summary_for_ai()
                     weather_context = f"\n\nАктуальная сводка погоды в городах:\n{w_summary}\n"
 
+                try:
+                    from contextual_memory import get_contextual_memory
+                    mem_ctx = get_contextual_memory().build_llm_context_block()
+                    if mem_ctx:
+                        weather_context += f"\n\n{mem_ctx}\n"
+                except Exception:
+                    pass
+
                 # Check if network / IP context is relevant
                 ip_context = ""
                 if any(k in lower for k in ["ip", "айпи", "сеть", "провайдер", "интернет", "адаптер"]):
@@ -5666,6 +6187,7 @@ class AssistantAICore:
                 # Telegram dialogs context
                 known_tg_dialogs = global_tg_service.get_known_dialog_names()
                 tg_dialogs_context = f"\n\nДоступные чаты, контакты и группы пользователя в Telegram: {known_tg_dialogs[:30]}\n"
+                history_context = self._format_history_for_gemini()
 
                 style_instruction = (
                     "ТЕКУЩИЙ КАНАЛ ОБРАЩЕНИЯ: ГОЛОСОВОЙ ВВОД (ответ будет сразу озвучен вслух). "
@@ -5730,7 +6252,7 @@ class AssistantAICore:
                             try:
                                 stream = client.models.generate_content_stream(
                                     model=m,
-                                    contents=f"Инструкция: {instruction}{news_feed_context}{rates_context}{weather_context}{ip_context}{tg_dialogs_context}\nВопрос пользователя: {query}"
+                                    contents=f"Инструкция: {instruction}{news_feed_context}{rates_context}{weather_context}{ip_context}{tg_dialogs_context}{history_context}\nВопрос пользователя: {query}"
                                 )
                                 raw_text_acc = ""
                                 emitted_len = 0
@@ -5755,7 +6277,7 @@ class AssistantAICore:
                         if not raw_text:
                             res = client.models.generate_content(
                                 model=m,
-                                contents=f"Инструкция: {instruction}{news_feed_context}{rates_context}{weather_context}{ip_context}{tg_dialogs_context}\nВопрос пользователя: {query}"
+                                contents=f"Инструкция: {instruction}{news_feed_context}{rates_context}{weather_context}{ip_context}{tg_dialogs_context}{history_context}\nВопрос пользователя: {query}"
                             )
                             if res and res.text:
                                 raw_text = res.text.strip()

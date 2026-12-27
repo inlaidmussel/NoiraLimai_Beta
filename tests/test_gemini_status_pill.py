@@ -125,7 +125,7 @@ def test_status_pill_reflects_gemini_states_offscreen(monkeypatch, tmp_path):
 
     win._apply_gemini_status_pill("invalid_key", "Bad key")
     assert win.status_badge_lbl.text() == "Система активна | Неверный Gemini ключ"
-    assert win.status_dot._color.name().lower() == "#f43f5e"
+    assert win.status_dot._color.name().lower() == "#ef4444"
 
     win._on_ai_response({"text": "fallback", "intent": "GENERAL_CHAT", "gemini_status": "quota", "gemini_error": "429"})
     assert win.status_badge_lbl.text() == "Система активна | Лимит Gemini (429)"
@@ -134,9 +134,10 @@ def test_status_pill_reflects_gemini_states_offscreen(monkeypatch, tmp_path):
     win.telemetry_timer.stop()
     win.todo_timer.stop()
     win._gemini_health_timer.stop()
-    win.settings_view.live_console._tail_timer.stop()
-    win.settings_view.live_console._status_timer.stop()
-    win.settings_view.ram_timer.stop()
+    if getattr(win, "settings_view", None) is not None:
+        win.settings_view.live_console._tail_timer.stop()
+        win.settings_view.live_console._status_timer.stop()
+        win.settings_view.ram_timer.stop()
     win.close()
     global_event_hub.clear()
     qapp.processEvents()

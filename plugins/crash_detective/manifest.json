@@ -1,0 +1,10 @@
+{
+  "id": "crash_detective",
+  "name": "ИИ-детектив сбоев (Crash Profiler)",
+  "version": "1.0.0",
+  "description": "Анализ Kernel-Power 41, BSOD/WHEA и вылетов приложений (Event ID 1000/1001/1002) с понятным вердиктом и связкой с PCBlackboxLogger.",
+  "category": "Диагностика",
+  "enabled_by_default": true,
+  "entry": "plugin.py",
+  "class": "CrashDetectivePlugin"
+}

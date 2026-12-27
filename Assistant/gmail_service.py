@@ -180,7 +180,33 @@ def save_seen_message_ids(seen_ids: Set[str]):
         log.warning(f"Ошибка сохранения seen_ids: {e}")
 
 
-def verify_gmail_credentials(email_addr: str, app_pass: str, timeout: int = 12) -> Tuple[bool, str, int]:
+def _create_imap_ssl_context() -> ssl.SSLContext:
+    """Создает SSL-контекст для IMAP с терпимостью к обрывам close_notify в OpenSSL 3.x."""
+    ctx = ssl.create_default_context()
+    if hasattr(ssl, "OP_IGNORE_UNEXPECTED_EOF"):
+        ctx.options |= ssl.OP_IGNORE_UNEXPECTED_EOF
+    return ctx
+
+
+def _is_transient_imap_error(exc: Exception) -> bool:
+    """Определяет транзиентные сетевые/TLS ошибки, при которых стоит повторить запрос."""
+    if isinstance(exc, (ssl.SSLEOFError, TimeoutError, ConnectionResetError, BrokenPipeError)):
+        return True
+    low = str(exc or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "unexpected_eof_while_reading",
+            "eof occurred in violation of protocol",
+            "timed out",
+            "connection reset",
+            "broken pipe",
+            "socket error",
+        )
+    )
+
+
+def verify_gmail_credentials(email_addr: str, app_pass: str, timeout: int = 18) -> Tuple[bool, str, int]:
     """
     Проверяет валидность учетных данных Gmail через IMAP SSL.
     Возвращает (success, message, unread_count).
@@ -195,54 +221,84 @@ def verify_gmail_credentials(email_addr: str, app_pass: str, timeout: int = 12) 
     if "@" not in email_clean:
         return False, "Неверный формат адреса электронной почты", 0
 
-    ctx = ssl.create_default_context()
-    mail = None
-    try:
-        emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "start", f"Аккаунт: {email_clean}", component="GmailIMAP")
-        mail = imaplib.IMAP4_SSL("imap.gmail.com", 993, ssl_context=ctx, timeout=timeout)
-        mail.login(email_clean, pass_clean)
-        status, _ = mail.select("INBOX", readonly=True)
-        if status != "OK":
-            emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", "Не удалось открыть INBOX", component="GmailIMAP")
-            return False, "Не удалось открыть папку «Входящие» (INBOX)", 0
+    ctx = _create_imap_ssl_context()
+    last_exc: Optional[Exception] = None
 
-        # Получаем количество непрочитанных писем
-        _, search_res = mail.search(None, "UNSEEN")
-        unread_ids = search_res[0].split() if search_res and search_res[0] else []
-        unread_count = len(unread_ids)
-
+    for attempt in range(2):
+        mail = None
+        selected = False
         try:
-            mail.close()
-            mail.logout()
-        except Exception:
-            pass
+            if attempt == 0:
+                emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "start", f"Аккаунт: {email_clean}", component="GmailIMAP")
+            mail = imaplib.IMAP4_SSL("imap.gmail.com", 993, ssl_context=ctx, timeout=timeout)
+            mail.login(email_clean, pass_clean)
 
-        emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "success", f"Непрочитанных писем: {unread_count}", component="GmailIMAP")
-        return True, f"Подключение успешно! Непрочитанных писем в папке «Входящие»: {unread_count}", unread_count
-
-    except imaplib.IMAP4.error as e:
-        err_str = str(e)
-        emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", err_str[:180], component="GmailIMAP")
-        if "AUTHENTICATIONFAILED" in err_str:
-            return (
-                False,
-                "Ошибка авторизации: неверный логин или пароль приложения (App Password).\n"
-                "Создайте 16-значный пароль приложения в: myaccount.google.com -> Безопасность -> Пароли приложений.",
-                0
-            )
-        return False, f"Ошибка IMAP: {err_str}", 0
-    except TimeoutError:
-        emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", "Таймаут соединения", component="GmailIMAP")
-        return False, "Превышено время ожидания сервера imap.gmail.com. Проверьте интернет.", 0
-    except Exception as e:
-        emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", str(e), component="GmailIMAP")
-        return False, f"Не удалось подключиться к Gmail: {e}", 0
-    finally:
-        if mail:
+            unread_count = 0
+            counted = False
             try:
-                mail.logout()
+                st_code, st_data = mail.status("INBOX", "(UNSEEN)")
+                if st_code == "OK" and st_data:
+                    raw_status = b" ".join(x for x in st_data if isinstance(x, (bytes, bytearray))).decode("ascii", errors="ignore")
+                    m_unseen = re.search(r"UNSEEN\s+(\d+)", raw_status, flags=re.IGNORECASE)
+                    if m_unseen:
+                        unread_count = int(m_unseen.group(1))
+                        counted = True
             except Exception:
-                pass
+                counted = False
+
+            if not counted:
+                status, _ = mail.select("INBOX", readonly=True)
+                if status != "OK":
+                    emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", "Не удалось открыть INBOX", component="GmailIMAP")
+                    return False, "Не удалось открыть папку «Входящие» (INBOX)", 0
+                selected = True
+                _, search_res = mail.search(None, "UNSEEN")
+                unread_ids = search_res[0].split() if search_res and search_res[0] else []
+                unread_count = len(unread_ids)
+
+            emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "success", f"Непрочитанных писем: {unread_count}", component="GmailIMAP")
+            return True, f"Подключение успешно! Непрочитанных писем в папке «Входящие»: {unread_count}", unread_count
+
+        except imaplib.IMAP4.error as e:
+            err_str = str(e)
+            if "AUTHENTICATIONFAILED" in err_str:
+                emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", err_str[:180], component="GmailIMAP")
+                return (
+                    False,
+                    "Ошибка авторизации: неверный логин или пароль приложения (App Password).\n"
+                    "Создайте 16-значный пароль приложения в: myaccount.google.com -> Безопасность -> Пароли приложений.",
+                    0
+                )
+            last_exc = e
+            if attempt == 0 and _is_transient_imap_error(e):
+                time.sleep(0.5)
+                continue
+            emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", err_str[:180], component="GmailIMAP")
+            return False, f"Ошибка IMAP: {err_str}", 0
+        except Exception as e:
+            last_exc = e
+            if attempt == 0 and _is_transient_imap_error(e):
+                time.sleep(0.5)
+                continue
+            break
+        finally:
+            if mail:
+                if selected:
+                    try:
+                        mail.close()
+                    except Exception:
+                        pass
+                try:
+                    mail.logout()
+                except Exception:
+                    pass
+
+    if isinstance(last_exc, TimeoutError):
+        emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", "Таймаут соединения", component="GmailIMAP")
+        return False, "Превышено время ожидания сервера imap.gmail.com. Проверьте интернет или прокси.", 0
+    err_msg = str(last_exc or "Неизвестная ошибка")
+    emit_probe("Gmail IMAP SSL (imap.gmail.com:993)", "error", err_msg, component="GmailIMAP")
+    return False, f"Не удалось подключиться к Gmail (сеть/TLS): {err_msg}", 0
 
 
 def fetch_new_unread_emails(
@@ -250,12 +306,12 @@ def fetch_new_unread_emails(
     app_pass: str,
     seen_ids: Set[str],
     max_fetch: int = 10,
-    timeout: int = 15
+    timeout: int = 18
 ) -> Tuple[List[EmailMessage], int, Optional[str]]:
     """
     Получает новые непрочитанные письма из Gmail без изменения их статуса на сервере (PEEK).
     Использует двухэтапную быструю загрузку (сначала пакетные заголовки 0.2с, затем сниппеты
-    только для новых писем).
+    только для новых писем) и повтор при кратковременном обрыве TLS/таймауте.
     Возвращает (список новых писем, общее количество непрочитанных, ошибка или None).
     """
     email_clean = email_addr.strip().lower()
@@ -264,125 +320,138 @@ def fetch_new_unread_emails(
     if not email_clean or not pass_clean:
         return [], 0, "Учетные данные не заданы"
 
-    ctx = ssl.create_default_context()
-    mail = None
+    ctx = _create_imap_ssl_context()
     new_messages: List[EmailMessage] = []
     total_unseen = 0
     is_first_sync = len(seen_ids) == 0
+    last_err: Optional[Exception] = None
 
-    try:
-        mail = imaplib.IMAP4_SSL("imap.gmail.com", 993, ssl_context=ctx, timeout=timeout)
-        mail.login(email_clean, pass_clean)
-        status, _ = mail.select("INBOX", readonly=True)
-        if status != "OK":
-            return [], 0, "Не удалось открыть INBOX"
-
-        _, search_res = mail.search(None, "UNSEEN")
-        if not search_res or not search_res[0]:
-            return [], 0, None
-
-        msg_ids = search_res[0].split()
-        total_unseen = len(msg_ids)
-        if total_unseen == 0:
-            return [], 0, None
-
-        # Берем последние непрочитанные письма (от новых к старым)
-        latest_ids = msg_ids[-max_fetch:]
-        latest_ids.reverse()
-
-        # 1. Быстрый пакетный запрос только заголовков (Message-ID, Subject, From, Date)
-        id_str = ",".join(m.decode("ascii", errors="ignore") for m in latest_ids)
-        headers_by_seq: Dict[bytes, email.message.Message] = {}
+    for attempt in range(2):
+        mail = None
+        selected = False
+        new_messages = []
         try:
-            _, header_data = mail.fetch(id_str, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM DATE)])")
-            if header_data:
-                for item in header_data:
-                    if isinstance(item, tuple) and len(item) >= 2:
-                        m_seq = re.match(r"^(\d+)", item[0].decode("ascii", errors="ignore"))
-                        if m_seq:
-                            seq_bytes = m_seq.group(1).encode("ascii")
-                            try:
-                                headers_by_seq[seq_bytes] = email.message_from_bytes(item[1])
-                            except Exception:
-                                pass
-        except Exception as h_err:
-            log.warning(f"Ошибка пакетного чтения заголовков IMAP: {h_err}")
+            mail = imaplib.IMAP4_SSL("imap.gmail.com", 993, ssl_context=ctx, timeout=timeout)
+            mail.login(email_clean, pass_clean)
+            status, _ = mail.select("INBOX", readonly=True)
+            if status != "OK":
+                return [], 0, "Не удалось открыть INBOX"
+            selected = True
 
-        # 2. Обработка писем
-        for mid in latest_ids:
+            _, search_res = mail.search(None, "UNSEEN")
+            if not search_res or not search_res[0]:
+                return [], 0, None
+
+            msg_ids = search_res[0].split()
+            total_unseen = len(msg_ids)
+            if total_unseen == 0:
+                return [], 0, None
+
+            # Берем последние непрочитанные письма (от новых к старым)
+            latest_ids = msg_ids[-max_fetch:]
+            latest_ids.reverse()
+
+            # 1. Быстрый пакетный запрос только заголовков (Message-ID, Subject, From, Date)
+            id_str = ",".join(m.decode("ascii", errors="ignore") for m in latest_ids)
+            headers_by_seq: Dict[bytes, email.message.Message] = {}
             try:
-                hdr = headers_by_seq.get(mid)
-                if hdr is None:
-                    # Фоллбек: одиночный запрос заголовка
-                    _, single_hdr = mail.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM DATE)])")
-                    if single_hdr and isinstance(single_hdr[0], tuple):
-                        hdr = email.message_from_bytes(single_hdr[0][1])
+                _, header_data = mail.fetch(id_str, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM DATE)])")
+                if header_data:
+                    for item in header_data:
+                        if isinstance(item, tuple) and len(item) >= 2:
+                            m_seq = re.match(r"^(\d+)", item[0].decode("ascii", errors="ignore"))
+                            if m_seq:
+                                seq_bytes = m_seq.group(1).encode("ascii")
+                                try:
+                                    headers_by_seq[seq_bytes] = email.message_from_bytes(item[1])
+                                except Exception:
+                                    pass
+            except Exception as h_err:
+                log.warning(f"Ошибка пакетного чтения заголовков IMAP: {h_err}")
 
-                msg_id_header = (hdr.get("Message-ID") if hdr else "") or ""
-                clean_mid = msg_id_header.strip() if msg_id_header else f"seq_{mid.decode('ascii', errors='ignore')}"
+            # 2. Обработка писем
+            for mid in latest_ids:
+                try:
+                    hdr = headers_by_seq.get(mid)
+                    if hdr is None:
+                        # Фоллбек: одиночный запрос заголовка
+                        _, single_hdr = mail.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM DATE)])")
+                        if single_hdr and isinstance(single_hdr[0], tuple):
+                            hdr = email.message_from_bytes(single_hdr[0][1])
 
-                # Если письмо уже видели ранее — мгновенно пропускаем
-                if clean_mid in seen_ids:
-                    continue
+                    msg_id_header = (hdr.get("Message-ID") if hdr else "") or ""
+                    clean_mid = msg_id_header.strip() if msg_id_header else f"seq_{mid.decode('ascii', errors='ignore')}"
 
-                # Только для НОВОГО письма скачиваем тело для формирования сниппета
-                _, data = mail.fetch(mid, "(BODY.PEEK[])")
-                if not data or not isinstance(data[0], tuple):
-                    continue
+                    # Если письмо уже видели ранее — мгновенно пропускаем
+                    if clean_mid in seen_ids:
+                        continue
 
-                raw_bytes = data[0][1]
-                msg = email.message_from_bytes(raw_bytes)
+                    # Только для НОВОГО письма скачиваем тело для формирования сниппета
+                    _, data = mail.fetch(mid, "(BODY.PEEK[])")
+                    if not data or not isinstance(data[0], tuple):
+                        continue
 
-                final_mid = (msg.get("Message-ID") or clean_mid).strip()
-                subject = decode_mime_header(msg.get("Subject", "(без темы)"))
-                raw_from = msg.get("From", "Неизвестный отправитель")
-                full_sender, sender_name, sender_email = parse_sender_info(raw_from)
+                    raw_bytes = data[0][1]
+                    msg = email.message_from_bytes(raw_bytes)
 
-                date_header = msg.get("Date", "")
-                decoded_date = decode_mime_header(date_header)
-                if not decoded_date:
-                    decoded_date = datetime.now().strftime("%d.%m.%Y %H:%M")
+                    final_mid = (msg.get("Message-ID") or clean_mid).strip()
+                    subject = decode_mime_header(msg.get("Subject", "(без темы)"))
+                    raw_from = msg.get("From", "Неизвестный отправитель")
+                    full_sender, sender_name, sender_email = parse_sender_info(raw_from)
 
-                snippet = extract_clean_snippet(msg, max_len=260)
+                    date_header = msg.get("Date", "")
+                    decoded_date = decode_mime_header(date_header)
+                    if not decoded_date:
+                        decoded_date = datetime.now().strftime("%d.%m.%Y %H:%M")
 
-                email_obj = EmailMessage(
-                    uid=mid.decode("ascii", errors="ignore"),
-                    message_id=final_mid,
-                    sender=full_sender,
-                    sender_name=sender_name,
-                    sender_email=sender_email,
-                    subject=subject,
-                    date_str=decoded_date,
-                    snippet=snippet
-                )
-                new_messages.append(email_obj)
-                seen_ids.add(final_mid)
-            except Exception as item_err:
-                log.warning(f"Ошибка парсинга письма ID {mid}: {item_err}")
+                    snippet = extract_clean_snippet(msg, max_len=260)
 
-        # Сохраняем актуализированный список
-        save_seen_message_ids(seen_ids)
+                    email_obj = EmailMessage(
+                        uid=mid.decode("ascii", errors="ignore"),
+                        message_id=final_mid,
+                        sender=full_sender,
+                        sender_name=sender_name,
+                        sender_email=sender_email,
+                        subject=subject,
+                        date_str=decoded_date,
+                        snippet=snippet
+                    )
+                    new_messages.append(email_obj)
+                    seen_ids.add(final_mid)
+                except Exception as item_err:
+                    log.warning(f"Ошибка парсинга письма ID {mid}: {item_err}")
 
-        # Если это было самое первое подключение с тысячами старых писем,
-        # возвращаем 1 самое последнее письмо, чтобы уведомить пользователя о подключении
-        if is_first_sync and len(new_messages) > 1:
-            return new_messages[:1], total_unseen, None
+            # Сохраняем актуализированный список
+            save_seen_message_ids(seen_ids)
 
-        return new_messages, total_unseen, None
+            # Если это было самое первое подключение с тысячами старых писем,
+            # возвращаем 1 самое последнее письмо, чтобы уведомить пользователя о подключении
+            if is_first_sync and len(new_messages) > 1:
+                return new_messages[:1], total_unseen, None
 
-    except Exception as e:
-        log.error(f"Ошибка проверки почты Gmail: {e}")
-        return [], total_unseen, str(e)
-    finally:
-        if mail:
-            try:
-                mail.close()
-            except Exception:
-                pass
-            try:
-                mail.logout()
-            except Exception:
-                pass
+            return new_messages, total_unseen, None
+
+        except Exception as e:
+            last_err = e
+            if attempt == 0 and _is_transient_imap_error(e):
+                time.sleep(0.5)
+                continue
+            log.error(f"Ошибка проверки почты Gmail: {e}")
+            return [], total_unseen, str(e)
+        finally:
+            if mail:
+                if selected:
+                    try:
+                        mail.close()
+                    except Exception:
+                        pass
+                try:
+                    mail.logout()
+                except Exception:
+                    pass
+
+    log.error(f"Ошибка проверки почты Gmail: {last_err}")
+    return [], total_unseen, str(last_err or "Ошибка IMAP")
 
 
 def notify_telegram_owner(

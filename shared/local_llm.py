@@ -650,7 +650,7 @@ _COMPACT_COMMAND_SCHEMA = """Доступные команды NoiraLimai (ес�
 4. {"mode":"command","intent":"SAVE_CLIP","target":"30"} — сохранить видеоклип/откат экрана (секунды в target)
 5. {"mode":"command","intent":"SCREENSHOT","target":""} — сделать скриншот экрана
 6. {"mode":"command","intent":"PLAY_DISCORD","target":"<трек или ссылка>"} — включить музыку в Discord
-7. {"mode":"command","intent":"MP3_CONTROL","target":"play|pause|next|prev|volume:50"} — управлять встроенным MP3-плеером
+7. {"mode":"command","intent":"MP3_CONTROL","target":"play|pause|next|prev|wave|like|dislike|mute|volume:50"} — управлять встроенным плеером NoiraMusic
 8. {"mode":"command","intent":"YT_DOWNLOAD","target":"<url>","value":"mp3|mp4"} — скачать видео/музыку с YouTube
 9. {"mode":"command","intent":"OPEN_URL","target":"<url или запрос>"} — открыть сайт в браузере
 10. {"mode":"command","intent":"PC_STATUS","target":""} — показать статус и температуру ПК
@@ -773,6 +773,7 @@ class LocalLimaiEngine:
         user_name: str = "Пользователь",
         comp_name: str = "PC",
         context_hints: str = "",
+        history: Optional[List[Dict[str, str]]] = None,
         input_mode: str = "text",
         force_device: str = "auto",
         on_chunk: Optional[Callable[[str], None]] = None,
@@ -834,8 +835,14 @@ class LocalLimaiEngine:
 
             messages: List[Dict[str, str]] = [
                 {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": query},
             ]
+            if history:
+                for h_item in history[-8:]:
+                    role = str(h_item.get("role") or "").strip().lower()
+                    content = str(h_item.get("content") or "").strip()
+                    if role in ("user", "assistant") and content:
+                        messages.append({"role": role, "content": content[:360]})
+            messages.append({"role": "user", "content": query})
 
             tools_used: List[str] = []
             total_tokens = 0

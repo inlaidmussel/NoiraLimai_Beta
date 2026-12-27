@@ -1,0 +1,10 @@
+{
+  "id": "file_courier",
+  "name": "Умный пересыльщик ПК ↔ Telegram",
+  "version": "1.0.0",
+  "description": "Сортирует входящие файлы из Telegram в Downloads/NoiraInbox (Images/Docs/Archives/Media/Other) и отправляет файлы с ПК по drag-and-drop.",
+  "category": "Интеграции",
+  "enabled_by_default": true,
+  "entry": "plugin.py",
+  "class": "FileCourierPlugin"
+}

@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-CURRENT_VERSION = "3.0.0"
+CURRENT_VERSION = "5.0.0"
 DEFAULT_GITHUB_REPO = os.environ.get("NOIRA_GITHUB_REPO", "inlaidmussel/NoiraLimai_Beta").strip()
 
 BASE_DIR = Path(__file__).resolve().parent

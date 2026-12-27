@@ -493,7 +493,7 @@ class DiscordBridgeManager:
             if music_cog:
                 for guild in bot.guilds:
                     q = music_cog.get_queue(guild.id)
-                    removed = q.remove_by_index(idx)
+                    removed = q.remove(idx)
                     if removed:
                         return f"Удален трек: {removed.title}"
             return "Трек не найден."

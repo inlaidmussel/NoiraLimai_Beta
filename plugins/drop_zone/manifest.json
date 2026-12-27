@@ -1,0 +1,10 @@
+{
+  "id": "drop_zone",
+  "name": "Noira Universal Drop-Zone",
+  "version": "1.0.0",
+  "description": "Плавающая OLED-панель у правого края экрана для drag-and-drop файлов, ссылок и текста с контекстными действиями и интеграцией с EventBus.",
+  "category": "Интеграции",
+  "enabled_by_default": true,
+  "entry": "plugin.py",
+  "class": "DropZonePlugin"
+}

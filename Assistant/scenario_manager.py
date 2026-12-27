@@ -258,18 +258,17 @@ class ScenarioManager:
     def _load_scenarios(self):
         with self._lock:
             if not self.storage_path.exists():
-                # Первый запуск — создаем дефолтный сценарий Dota2
-                self.scenarios = [self._get_default_scenario()]
+                self.scenarios = []
                 self._save_scenarios_unlocked()
                 return
 
             try:
-                with open(self.storage_path, "r", encoding="utf-8") as f:
+                with open(self.storage_path, "r", encoding="utf-8-sig") as f:
                     data = json.load(f)
-                if isinstance(data, list) and data:
-                    self.scenarios = [ScenarioDTO.from_dict(item) for item in data]
+                if isinstance(data, list):
+                    self.scenarios = [ScenarioDTO.from_dict(item) for item in data if isinstance(item, dict)]
                 else:
-                    self.scenarios = [self._get_default_scenario()]
+                    self.scenarios = []
                     self._save_scenarios_unlocked()
                 try:
                     self._last_mtime = self.storage_path.stat().st_mtime
@@ -277,8 +276,7 @@ class ScenarioManager:
                     pass
             except Exception as e:
                 print(f"[ScenarioManager] Ошибка чтения {self.storage_path}: {e}")
-                self.scenarios = [self._get_default_scenario()]
-                self._save_scenarios_unlocked()
+                self.scenarios = []
 
     def _save_scenarios_unlocked(self):
         try:

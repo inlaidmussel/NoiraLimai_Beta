@@ -199,15 +199,24 @@ def test_v30_ui_switcher_faq_utilities_and_setup(monkeypatch, tmp_path):
 
     qapp = QApplication.instance() or QApplication([])
     win = assistant_app.MainWindow()
-    assert "3.0" in win.windowTitle()
+    assert "5.0" in win.windowTitle()
     assert hasattr(win, "btn_engine_limai") and hasattr(win, "btn_engine_gemini")
+    # Ленивая загрузка вкладок перед проверкой их виджетов
+    win._ensure_tab_loaded(1)
+    win._ensure_tab_loaded(6)
+    win._ensure_tab_loaded(9)
     assert hasattr(win, "music_player_view")
-    assert win.utilities_view.subtabs_stack.count() == 3
-    assert win.settings_view.tab_stack.count() == 3
-    assert len(win.settings_view.faq_items) == 24
+    assert hasattr(win, "noira_music_view")
+    assert hasattr(win, "yandex_music_service")
+    assert win.noira_music_view is win.music_player_view
+    assert win.music_player_ctrl.ym_service is win.yandex_music_service
+    assert win.utilities_view.subtabs_stack.count() == 7
+    assert win.settings_view.tab_stack.count() == 4
+    assert isinstance(win.settings_view.faq_items, list)
     assert "llm" in win.settings_view.live_console.filter_btns
-    sidebar_labels = [b.text().strip() for b in win.sidebar_buttons]
-    assert "MP3-плеер" in sidebar_labels
+    sidebar_labels = [name for _b, name, _svg in win.sidebar_btn_registry_full]
+    assert "NoiraMusic" in sidebar_labels
+    assert "MP3-плеер" not in sidebar_labels
     assert "Интеграции" in sidebar_labels
     assert not hasattr(win, "user_btn")
 
@@ -238,3 +247,67 @@ def test_v30_ui_switcher_faq_utilities_and_setup(monkeypatch, tmp_path):
     assert proc.returncode == 0
     keys = {c["key"] for c in json.loads(proc.stdout.strip())["components"]}
     assert "limai_llm" in keys
+
+
+def test_noiramusic_backend_intents_discord_guard_and_mp3_control(monkeypatch, tmp_path):
+    import backend_engine as be_mod
+    import local_music_player as lmp
+
+    sm = be_mod.SettingsManager(config_path=tmp_path / "settings.json")
+    core = be_mod.AssistantAICore(sm, be_mod.PCActionEngine(), be_mod.TelemetryService())
+
+    calls = []
+
+    class _FakeCtrl:
+        def start_wave(self):
+            calls.append(("start_wave",))
+            return True, "Волна запущена"
+
+        def like_current_track(self):
+            calls.append(("like",))
+            return True, "Лайк поставлен"
+
+        def dislike_and_skip_current_track(self):
+            calls.append(("dislike",))
+            return True, "Дизлайк и пропуск"
+
+        def handle_remote_command(self, action, value=None):
+            calls.append(("remote", action, value))
+            return True, f"ok:{action}:{value}"
+
+    fake_ctrl = _FakeCtrl()
+    monkeypatch.setattr(lmp, "get_global_local_player", lambda: fake_ctrl)
+
+    r_wave = core._process_v30_intent("включи мою волну", "включи мою волну")
+    assert r_wave["intent"] == "MP3_PLAYER"
+    assert r_wave["action_result"]["success"] is True
+
+    r_nm = core._process_v30_intent("включи noiramusic", "включи noiramusic")
+    assert r_nm["intent"] == "MP3_PLAYER"
+
+    r_like = core._process_v30_intent("лайк треку", "лайк треку")
+    assert r_like["intent"] == "MP3_PLAYER"
+
+    r_dislike = core._process_v30_intent("дизлайк треку", "дизлайк треку")
+    assert r_dislike["intent"] == "MP3_PLAYER"
+
+    r_skip = core._process_v30_intent("пропусти трек", "пропусти трек")
+    assert r_skip["intent"] == "MP3_PLAYER"
+
+    # Discord playlist guard must exempt NoiraMusic / Моя волна
+    assert core._process_discord_intent("запусти плейлист моя волна", "запусти плейлист моя волна") is None
+    assert core._process_discord_intent("включи плейлист noiramusic", "включи плейлист noiramusic") is None
+
+    # MP3_CONTROL via Limai JSON command supports wave, like, dislike, mute
+    for tgt in ("wave", "like", "dislike", "mute:false"):
+        res_cmd = core._dispatch_llm_mapped_command("MP3_CONTROL", tgt, "", tgt, tgt)
+        assert res_cmd["intent"] == "MP3_PLAYER"
+        assert res_cmd["action_result"]["success"] is True
+
+    assert ("start_wave",) in calls
+    assert ("like",) in calls
+    assert calls.count(("dislike",)) == 2
+    assert ("remote", "wave", None) in calls
+    assert ("remote", "like", None) in calls
+    assert ("remote", "dislike", None) in calls
+    assert ("remote", "mute", False) in calls

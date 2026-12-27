@@ -205,7 +205,7 @@ def test_ai_core_discord_and_telegram_natural_commands(monkeypatch, tmp_path):
     import discord_service as ds_mod
 
     assert ds_mod.DiscordBotService._is_own_bot_cmdline(["C:\\Python315\\pythonw.exe", str(ds_mod.DISCORD_BOT_SCRIPT), "--hidden"]) is True
-    assert ds_mod.DiscordBotService._is_own_bot_cmdline(["C:\\Python315\\pythonw.exe", "D:\\antigravity\\PC\\discordbot\\discord_bot.py", "--hidden"]) is False
+    assert ds_mod.DiscordBotService._is_own_bot_cmdline(["C:\\Python315\\pythonw.exe", "C:\\OtherApp\\discordbot\\discord_bot.py", "--hidden"]) is False
 
     # 3. Обычный запуск приложения Discord без слов войс/бот остаётся LAUNCH_APP
     launched = []

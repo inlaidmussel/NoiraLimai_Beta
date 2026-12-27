@@ -30,27 +30,56 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
+from shared import read_env_var
 from shared.process_utils import find_python_runner as _shared_find_python_runner, open_with_os
 from shared.system_event_hub import emit_event
 
-try:
-    import asyncio
-    from telethon import TelegramClient
-    from telethon.errors import (
-        SessionPasswordNeededError,
-        PhoneCodeInvalidError,
-        PhoneCodeExpiredError,
-        FloodWaitError,
-        ApiIdInvalidError
-    )
-    TELETHON_AVAILABLE = True
-except ImportError:
-    TELETHON_AVAILABLE = False
+import asyncio
+import importlib.util
+
+TelegramClient = None
+SessionPasswordNeededError = Exception
+PhoneCodeInvalidError = Exception
+PhoneCodeExpiredError = Exception
+FloodWaitError = Exception
+ApiIdInvalidError = Exception
+_TELETHON_LOADED = False
+TELETHON_AVAILABLE = importlib.util.find_spec("telethon") is not None
+
+
+def _ensure_telethon() -> bool:
+    global _TELETHON_LOADED, TELETHON_AVAILABLE
+    global TelegramClient, SessionPasswordNeededError, PhoneCodeInvalidError
+    global PhoneCodeExpiredError, FloodWaitError, ApiIdInvalidError
+    if _TELETHON_LOADED:
+        return True
+    try:
+        from telethon import TelegramClient as _TC
+        from telethon.errors import (
+            SessionPasswordNeededError as _SPNE,
+            PhoneCodeInvalidError as _PCIE,
+            PhoneCodeExpiredError as _PCEE,
+            FloodWaitError as _FWE,
+            ApiIdInvalidError as _AIIE,
+        )
+        TelegramClient = _TC
+        SessionPasswordNeededError = _SPNE
+        PhoneCodeInvalidError = _PCIE
+        PhoneCodeExpiredError = _PCEE
+        FloodWaitError = _FWE
+        ApiIdInvalidError = _AIIE
+        _TELETHON_LOADED = True
+        TELETHON_AVAILABLE = True
+        return True
+    except ImportError:
+        TELETHON_AVAILABLE = False
+        return False
 
 logger = logging.getLogger("TelegramBotService")
 
-TELEGRAM_API_ID = 2040
-TELEGRAM_API_HASH = "b18441a1ff607e10a989891a5462e627"
+_raw_tg_api_id = read_env_var("TELEGRAM_API_ID", "").strip()
+TELEGRAM_API_ID = int(_raw_tg_api_id) if _raw_tg_api_id.isdigit() else 0
+TELEGRAM_API_HASH = read_env_var("TELEGRAM_API_HASH", "").strip()
 
 def get_best_telegram_proxy():
     """Автоматически определяет доступность локальных прокси-шлюзов на портах 10808 (SOCKS5) или 10809 (HTTP)."""
@@ -244,6 +273,7 @@ class TelegramBotService:
             }
 
         async def _check():
+            _ensure_telethon()
             client = TelegramClient(str(SESSION_FILE.with_suffix("")), TELEGRAM_API_ID, TELEGRAM_API_HASH, proxy=get_best_telegram_proxy())
             try:
                 await client.connect()
@@ -292,6 +322,7 @@ class TelegramBotService:
             clean_phone = "+" + clean_phone
 
         async def _req():
+            _ensure_telethon()
             client = TelegramClient(str(SESSION_FILE.with_suffix("")), TELEGRAM_API_ID, TELEGRAM_API_HASH, proxy=get_best_telegram_proxy())
             try:
                 await client.connect()
@@ -328,6 +359,7 @@ class TelegramBotService:
         code_hash = phone_code_hash or self._pending_phone_code_hash
 
         async def _sign_in():
+            _ensure_telethon()
             client = TelegramClient(str(SESSION_FILE.with_suffix("")), TELEGRAM_API_ID, TELEGRAM_API_HASH, proxy=get_best_telegram_proxy())
             try:
                 await client.connect()

@@ -280,17 +280,20 @@ class DiskAnalyzerService:
     def calculate_dir_size_fast(
         self,
         dir_path: str,
-        stop_check: Optional[Callable[[], bool]] = None
+        stop_check: Optional[Callable[[], bool]] = None,
+        live_cb: Optional[Callable[[str, int, int], None]] = None,
     ) -> int:
         """
         Вычисляет точный размер директории с использованием скоростного итератора os.scandir.
         Игнорирует симлинки и рекурсивные точки монтирования во избежание зацикливания.
-        Поддерживает cooperative cancellation через stop_check.
+        Поддерживает cooperative cancellation через stop_check и live-прогресс через live_cb.
         """
         total_size = 0
+        files_count = 0
+        last_emit_ts = time.monotonic()
 
         def _traverse(current_dir: str):
-            nonlocal total_size
+            nonlocal total_size, files_count, last_emit_ts
             if stop_check and stop_check():
                 return
 
@@ -306,6 +309,12 @@ class DiskAnalyzerService:
 
                             if entry.is_file(follow_symlinks=False):
                                 total_size += entry.stat().st_size
+                                files_count += 1
+                                if live_cb is not None:
+                                    now_ts = time.monotonic()
+                                    if now_ts - last_emit_ts >= 0.25:
+                                        last_emit_ts = now_ts
+                                        live_cb(current_dir, total_size, files_count)
                             elif entry.is_dir(follow_symlinks=False):
                                 e_name = entry.name.lower()
                                 if e_name in ["$recycle.bin", "system volume information"]:
@@ -317,6 +326,8 @@ class DiskAnalyzerService:
                 pass
 
         _traverse(dir_path)
+        if live_cb is not None:
+            live_cb(dir_path, total_size, files_count)
         return total_size
 
     def scan_path(
@@ -342,6 +353,8 @@ class DiskAnalyzerService:
             return items
 
         total_count = len(raw_entries)
+        cum_bytes = 0
+        cum_files = 0
         for idx, entry in enumerate(raw_entries):
             if stop_check and stop_check():
                 logger.info("Сканирование %s прервано пользователем.", target_path)
@@ -369,14 +382,34 @@ class DiskAnalyzerService:
                         sz = entry.stat().st_size
                     except Exception:
                         sz = 0
+                    cum_bytes += sz
+                    cum_files += 1
                     has_children = False
                 elif is_dir:
+                    pct_done = int((idx / max(1, total_count)) * 100)
                     if progress_cb:
-                        pct_done = int((idx / max(1, total_count)) * 100)
-                        progress_cb(pct_done, f"Анализ {e_name}...")
+                        progress_cb(
+                            pct_done,
+                            f"{e_name} · {self.format_size(cum_bytes)} · {cum_files:,} файлов".replace(",", " "),
+                        )
+
+                    local_files_ref = [0]
+
+                    def _live(cur_dir: str, cur_sz: int, cur_fc: int, _p=pct_done, _b=cum_bytes, _f=cum_files) -> None:
+                        local_files_ref[0] = cur_fc
+                        if progress_cb:
+                            short_dir = os.path.basename(cur_dir) or cur_dir
+                            tot_b = _b + cur_sz
+                            tot_f = _f + cur_fc
+                            progress_cb(
+                                _p,
+                                f"{short_dir} · {self.format_size(tot_b)} · {tot_f:,} файлов".replace(",", " "),
+                            )
 
                     # Расчет размера папки
-                    sz = self.calculate_dir_size_fast(e_path, stop_check=stop_check)
+                    sz = self.calculate_dir_size_fast(e_path, stop_check=stop_check, live_cb=_live if progress_cb else None)
+                    cum_bytes += sz
+                    cum_files += local_files_ref[0]
                     has_children = True
                 else:
                     continue

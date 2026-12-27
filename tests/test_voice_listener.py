@@ -330,6 +330,7 @@ def test_settings_view_and_main_window_voice_ui_offscreen(monkeypatch, tmp_path)
     voice_mgr = SettingsManager(config_path=tmp_path / "assistant_settings.json")
 
     view = sv.SettingsMainView(config_mgr=cfg_mgr, settings_mgr=voice_mgr)
+    view._refresh_voice_devices()
     emitted: List[dict] = []
     view.voice_settings_changed.connect(emitted.append)
 
@@ -381,9 +382,10 @@ def test_settings_view_and_main_window_voice_ui_offscreen(monkeypatch, tmp_path)
     win.telemetry_timer.stop()
     win.todo_timer.stop()
     win._gemini_health_timer.stop()
-    win.settings_view.live_console._tail_timer.stop()
-    win.settings_view.live_console._status_timer.stop()
-    win.settings_view.ram_timer.stop()
+    if win.settings_view is not None:
+        win.settings_view.live_console._tail_timer.stop()
+        win.settings_view.live_console._status_timer.stop()
+        win.settings_view.ram_timer.stop()
     win.close()
     win.deleteLater()
     global_event_hub.clear()
@@ -557,7 +559,7 @@ def test_main_window_wake_stt_routing_offscreen(monkeypatch, tmp_path):
             pass
 
     class _FakeAIWorker:
-        def __init__(self, prompt, ai_core, input_mode="text"):
+        def __init__(self, prompt, ai_core, input_mode="text", image_path=None, *args, **kwargs):
             created_workers.append((prompt, input_mode))
             self.chunk_received = _FakeSignal()
             self.stream_finished = _FakeSignal()
@@ -587,9 +589,10 @@ def test_main_window_wake_stt_routing_offscreen(monkeypatch, tmp_path):
     win.telemetry_timer.stop()
     win.todo_timer.stop()
     win._gemini_health_timer.stop()
-    win.settings_view.live_console._tail_timer.stop()
-    win.settings_view.live_console._status_timer.stop()
-    win.settings_view.ram_timer.stop()
+    if getattr(win, "settings_view", None) is not None:
+        win.settings_view.live_console._tail_timer.stop()
+        win.settings_view.live_console._status_timer.stop()
+        win.settings_view.ram_timer.stop()
     win.voice_listener = None
     win.close()
     win.deleteLater()
@@ -841,9 +844,10 @@ def test_main_window_pending_wake_wav_and_stt_alternatives_routing(monkeypatch, 
     win.telemetry_timer.stop()
     win.todo_timer.stop()
     win._gemini_health_timer.stop()
-    win.settings_view.live_console._tail_timer.stop()
-    win.settings_view.live_console._status_timer.stop()
-    win.settings_view.ram_timer.stop()
+    if getattr(win, "settings_view", None) is not None:
+        win.settings_view.live_console._tail_timer.stop()
+        win.settings_view.live_console._status_timer.stop()
+        win.settings_view.ram_timer.stop()
     win.voice_listener = None
     win.close()
     win.deleteLater()

@@ -13,12 +13,12 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("NoiraLimai")]
-[assembly: System.Reflection.AssemblyDescription("NoiraLimai — Помощница для ПК v3.0")]
+[assembly: System.Reflection.AssemblyDescription("NoiraLimai — Помощница для ПК v5.0")]
 [assembly: System.Reflection.AssemblyCompany("NoiraLimai")]
 [assembly: System.Reflection.AssemblyProduct("NoiraLimai")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright © 2026 NoiraLimai")]
-[assembly: System.Reflection.AssemblyFileVersion("3.0.0.0")]
-[assembly: System.Reflection.AssemblyVersion("3.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("5.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("5.0.0.0")]
 
 namespace NoiraLimai
 {
@@ -307,7 +307,7 @@ namespace NoiraLimai
             using (StringFormat sf = new StringFormat() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 g.FillPath(badgeBg, badgePath);
-                g.DrawString("v3.0", badgeFont, badgeText, badgeRect, sf);
+                g.DrawString("v5.0", badgeFont, badgeText, badgeRect, sf);
             }
 
             using (Font subFont = new Font("Segoe UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel))
@@ -444,6 +444,8 @@ namespace NoiraLimai
 
                 string[] titles = new string[]
                 {
+                    "NoiraLimai — Помощница для ПК v5.0",
+                    "NoiraLimai — Помощница для ПК v4.0",
                     "NoiraLimai — Помощница для ПК v3.0"
                 };
                 foreach (string title in titles)
@@ -686,7 +688,9 @@ namespace NoiraLimai
             return "\"" + arg.Replace("\"", "\\\"") + "\"";
         }
 
-        [MTAThread]
+        // Qt6 / PySide6 требует STA (OleInitialize) на главном потоке для OLE Drag-and-Drop,
+        // буфера обмена, нативных диалогов файлов и корректной работы COM/pycaw.
+        [STAThread]
         static int Main(string[] args)
         {
             EventWaitHandle splashCloseEvt = null;
@@ -697,7 +701,7 @@ namespace NoiraLimai
 
             try
             {
-                try { SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.3.0"); } catch { }
+                try { SetCurrentProcessExplicitAppUserModelID("NoiraLimai.PC.Assistant.5.0"); } catch { }
 
                 string exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
                 string assistantDir = exeDir;
@@ -714,7 +718,7 @@ namespace NoiraLimai
                 }
 
                 // Режим отдельного лёгкого процесса-заставки (--noira-splash <evtName> <statusFile> <parentPid>)
-                // чтобы WinForms / STA не конфликтовал с потоком Qt6 / PySide6 основного процесса.
+                // чтобы WinForms-заставка была полностью изолирована от главного потока Qt6 / PySide6.
                 if (args != null && args.Length >= 4 && string.Equals(args[0], "--noira-splash", StringComparison.OrdinalIgnoreCase))
                 {
                     return RunSplashWindowProcess(assistantDir, rootDir, args[1], args[2], args[3]);
@@ -829,30 +833,11 @@ namespace NoiraLimai
                     return 1;
                 }
 
-                // Запускаем окно загрузки до тяжёлого импорта Python и PySide6 в изолированном дочернем процессе
+                // Запускаем окно загрузки внутри Python (OLED NoiraSplashScreen в splash_screen.py),
+                // без устаревшего WinForms пре-сплэша.
                 if (!isWorkerMode && !isSilentFlag)
                 {
-                    int curPid = Process.GetCurrentProcess().Id;
-                    string pidTag = curPid.ToString();
-                    string evtName = "Local\\NoiraLimai_SplashReady_" + pidTag;
-                    statusFile = Path.Combine(Path.GetTempPath(), "noira_splash_" + pidTag + ".txt");
-                    try { File.WriteAllText(statusFile, "8|Запуск среды NoiraLimai...", new UTF8Encoding(false)); } catch { }
-                    splashCloseEvt = new EventWaitHandle(false, EventResetMode.ManualReset, evtName);
-                    Environment.SetEnvironmentVariable("NOIRA_SPLASH_EVENT", evtName);
-                    Environment.SetEnvironmentVariable("NOIRA_SPLASH_STATUS_FILE", statusFile);
-
-                    try
-                    {
-                        string selfExe = Process.GetCurrentProcess().MainModule.FileName;
-                        ProcessStartInfo splashPsi = new ProcessStartInfo();
-                        splashPsi.FileName = selfExe;
-                        splashPsi.Arguments = "--noira-splash " + QuoteArg(evtName) + " " + QuoteArg(statusFile) + " " + pidTag;
-                        splashPsi.WorkingDirectory = assistantDir;
-                        splashPsi.UseShellExecute = false;
-                        splashPsi.CreateNoWindow = true;
-                        splashProc = Process.Start(splashPsi);
-                    }
-                    catch { splashProc = null; }
+                    // Переменная не выставляется, чтобы app.py сразу показал OLED NoiraSplashScreen.
                 }
 
                 if (!isWorkerMode)

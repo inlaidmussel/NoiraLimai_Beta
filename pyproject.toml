@@ -1,6 +1,6 @@
 [project]
 name = "noiralimai-pc"
-version = "3.0.0"
+version = "5.0.0"
 description = "NoiraLimai PC Control — десктопный ИИ-ассистент, Telegram Userbot и Discord-бот для Windows"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -15,6 +15,7 @@ dependencies = [
     "davey>=0.1.0",
     "audioop-lts>=0.2.0; python_version >= '3.13'",
     "yt-dlp>=2025.1.1",
+    "yandex-music>=2.2.0",
     "edge-tts>=7.0.0",
     "gradio_client>=1.0.0",
     "Telethon>=1.38.0",

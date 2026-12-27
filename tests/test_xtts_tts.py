@@ -341,6 +341,7 @@ def test_voice_assistant_tts_toggle_commands_and_mainwindow_gate(monkeypatch, tm
 
     qapp = QApplication.instance() or QApplication([])
     win = assistant_app.MainWindow()
+    win._ensure_tab_loaded(6)
 
     tts_calls: List[str] = []
     finished_turns: List[bool] = []

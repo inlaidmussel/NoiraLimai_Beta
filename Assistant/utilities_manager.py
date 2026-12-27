@@ -1,6 +1,6 @@
 """
-Utilities Manager for «NoiraLimai» v3.0.
-- 37 уникальных недублирующихся утилит по категориям (Система, Очистка, Диски,
+Utilities Manager for «NoiraLimai» v5.0.
+- 50 уникальных недублирующихся утилит по категориям (Система, Очистка, Диски,
   Диагностика, Сеть, Файлы, Игры/GPU, Звук/Медиа, Безопасность).
 - Набор «Чистая Windows (1 клик)» из 13 базовых программ (Chrome, AyuGram, Steam,
   Epic Games, Spotify, Яндекс Музыка, Discord, Happ, Logitech G HUB, ASUS GlideX,
@@ -532,6 +532,152 @@ UTILITIES_CATALOG: List[UtilityInfo] = [
         typical_paths=[os.path.expandvars(r"%LOCALAPPDATA%\Programs\Bitwarden\Bitwarden.exe")],
         icon_tag="security",
     ),
+
+    # --- НОВЫЕ УТИЛИТЫ (WINDOWS 10, РАСШИРЕНИЕ ДО 50) ---
+    UtilityInfo(
+        id="optimizer",
+        name="Optimizer",
+        category="Очистка",
+        description="Open-source очистка и ускорение Windows 10: отключение телеметрии, Cortana, фоновых служб и очистка системного кэша.",
+        github_url="https://github.com/hellzerg/optimizer",
+        winget_id="hellzerg.Optimizer",
+        direct_url="https://github.com/hellzerg/optimizer/releases/latest",
+        exe_names=["Optimizer.exe"],
+        icon_tag="clean",
+    ),
+    UtilityInfo(
+        id="czkawka",
+        name="Czkawka",
+        category="Очистка",
+        description="Сверхбыстрый поиск и удаление дубликатов файлов, пустых папок и битых медиафайлов на диске.",
+        github_url="https://github.com/qarmin/czkawka",
+        winget_id="qarmin.Czkawka",
+        direct_url="https://github.com/qarmin/czkawka/releases/latest",
+        exe_names=["czkawka_gui.exe", "czkawka.exe"],
+        icon_tag="clean",
+    ),
+    UtilityInfo(
+        id="portmaster",
+        name="Portmaster",
+        category="Безопасность",
+        description="Open-source фаервол с контролем сетевых соединений каждой программы и блокировкой трекеров на уровне системы.",
+        github_url="https://github.com/safing/portmaster",
+        winget_id="Safing.Portmaster",
+        direct_url="https://github.com/safing/portmaster/releases/latest",
+        exe_names=["portmaster-start.exe", "Portmaster.exe"],
+        typical_paths=[r"C:\Program Files\Safing\Portmaster\portmaster-start.exe"],
+        icon_tag="security",
+    ),
+    UtilityInfo(
+        id="cryptomator",
+        name="Cryptomator",
+        category="Безопасность",
+        description="Прозрачное шифрование папок и локальных хранилищ алгоритмом AES-256 перед сохранением на диск или в облако.",
+        github_url="https://github.com/cryptomator/cryptomator",
+        winget_id="Cryptomator.Cryptomator",
+        direct_url="https://github.com/cryptomator/cryptomator/releases/latest",
+        exe_names=["Cryptomator.exe"],
+        typical_paths=[r"C:\Program Files\Cryptomator\Cryptomator.exe"],
+        icon_tag="security",
+    ),
+    UtilityInfo(
+        id="nvcleanstall",
+        name="NVCleanstall",
+        category="Игры/GPU",
+        description="Установка чистого драйвера NVIDIA без телеметрии, GeForce Experience и лишних фоновых служб.",
+        github_url="https://www.techpowerup.com/nvcleanstall/",
+        winget_id="TechPowerUp.NVCleanstall",
+        exe_names=["NVCleanstall.exe"],
+        icon_tag="gpu",
+    ),
+    UtilityInfo(
+        id="magpie",
+        name="Magpie",
+        category="Игры/GPU",
+        description="Апскейл оконных и старых игр на весь экран с помощью шейдеров FSR, Anime4K и Lanczos с минимальной задержкой.",
+        github_url="https://github.com/Blinue/Magpie",
+        winget_id="Blinue.Magpie",
+        direct_url="https://github.com/Blinue/Magpie/releases/latest",
+        exe_names=["Magpie.exe"],
+        icon_tag="gpu",
+    ),
+    UtilityInfo(
+        id="wub",
+        name="Windows Update Blocker",
+        category="Система",
+        description="Мгновенная блокировка и разблокировка автоматических обновлений Windows 10 в один клик без правки реестра.",
+        github_url="https://www.sordum.org/9470/windows-update-blocker-v1-8/",
+        direct_url="https://www.sordum.org/files/downloads.php?st-windows-update-blocker",
+        exe_names=["Wub_x64.exe", "Wub.exe"],
+        icon_tag="system",
+    ),
+    UtilityInfo(
+        id="openshell",
+        name="Open-Shell Menu",
+        category="Система",
+        description="Классическое быстрое меню «Пуск», кастомизация панели задач и расширенные кнопки проводника Windows 10.",
+        github_url="https://github.com/Open-Shell/Open-Shell-Menu",
+        winget_id="Open-Shell.Open-Shell-Menu",
+        direct_url="https://github.com/Open-Shell/Open-Shell-Menu/releases/latest",
+        exe_names=["StartMenu.exe", "OpenShellMenu.exe"],
+        typical_paths=[r"C:\Program Files\Open-Shell\StartMenu.exe"],
+        icon_tag="system",
+    ),
+    UtilityInfo(
+        id="translucenttb",
+        name="TranslucentTB",
+        category="Система",
+        description="Гибкая настройка прозрачности, акрила и размытия панели задач Windows 10 для чистого минималистичного стола.",
+        github_url="https://github.com/TranslucentTB/TranslucentTB",
+        winget_id="9PF4KZ2VN4W9",
+        winget_source="msstore",
+        direct_url="https://github.com/TranslucentTB/TranslucentTB/releases/latest",
+        exe_names=["TranslucentTB.exe"],
+        icon_tag="system",
+    ),
+    UtilityInfo(
+        id="testmem5",
+        name="TestMem5 (TM5)",
+        category="Диагностика",
+        description="Точный стресс-тест стабильности оперативной памяти и профилей XMP/EXPO для выявления скрытых ошибок ОЗУ.",
+        github_url="https://github.com/CoolCmd/TestMem5",
+        direct_url="https://github.com/CoolCmd/TestMem5/releases/latest",
+        exe_names=["TM5.exe", "TestMem5.exe"],
+        icon_tag="diag",
+    ),
+    UtilityInfo(
+        id="librehardwaremonitor",
+        name="LibreHardwareMonitor",
+        category="Диагностика",
+        description="Open-source мониторинг температур CPU/GPU, напряжений, скоростей кулеров и нагрузки компонентов в реальном времени.",
+        github_url="https://github.com/LibreHardwareMonitor/LibreHardwareMonitor",
+        winget_id="LibreHardwareMonitor.LibreHardwareMonitor",
+        direct_url="https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest",
+        exe_names=["LibreHardwareMonitor.exe"],
+        icon_tag="diag",
+    ),
+    UtilityInfo(
+        id="nanazip",
+        name="NanaZip",
+        category="Файлы",
+        description="Современный open-source архиватор на базе 7-Zip с поддержкой быстрых алгоритмов сжатия Zstandard и Brotli.",
+        github_url="https://github.com/M2Team/NanaZip",
+        winget_id="M2Team.NanaZip",
+        direct_url="https://github.com/M2Team/NanaZip/releases/latest",
+        exe_names=["NanaZipG.exe", "NanaZip.exe"],
+        icon_tag="files",
+    ),
+    UtilityInfo(
+        id="equalizerapo",
+        name="Equalizer APO",
+        category="Звук/Медиа",
+        description="Системный параметрический эквалайзер с нулевой задержкой для тонкой настройки звука наушников и микрофона.",
+        github_url="https://sourceforge.net/projects/equalizerapo/",
+        winget_id="EqualizerAPO.EqualizerAPO",
+        exe_names=["Configurator.exe", "Editor.exe"],
+        typical_paths=[r"C:\Program Files\EqualizerAPO\Configurator.exe"],
+        icon_tag="media",
+    ),
 ]
 
 
@@ -778,40 +924,109 @@ class InstallWorker(QThread):
         super().__init__(parent)
         self.util = util
 
+    @staticmethod
+    def _resolve_github_latest_asset_url(url: str) -> str:
+        """Преобразует ссылку GitHub /releases/latest в прямую ссылку на Windows-ассет через GitHub API."""
+        low = (url or "").lower()
+        if "github.com/" not in low:
+            return url
+        try:
+            import re as _re
+            m = _re.search(r"github\.com/([^/]+/[^/]+)", url, flags=_re.IGNORECASE)
+            if not m:
+                return url
+            repo = m.group(1).rstrip("/")
+            api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+            req = urllib.request.Request(
+                api_url,
+                headers={"User-Agent": "NoiraLimai/5.0", "Accept": "application/vnd.github+json"},
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                rel = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            assets = rel.get("assets") or []
+            best_url = ""
+            best_score = -999
+            for a in assets:
+                name = str(a.get("name") or "").lower()
+                dl = str(a.get("browser_download_url") or "")
+                if not dl or any(bad in name for bad in ("linux", "macos", "darwin", "arm64", "aarch64", ".tar.", ".deb", ".rpm", ".dmg", ".appimage", ".sha256", ".sig")):
+                    continue
+                score = 0
+                if "x64" in name or "win64" in name or "amd64" in name or "win" in name:
+                    score += 10
+                if name.endswith(".exe"):
+                    score += 8
+                elif name.endswith(".msi"):
+                    score += 7
+                elif name.endswith(".zip"):
+                    score += 6
+                elif name.endswith(".msixbundle"):
+                    score += 5
+                else:
+                    continue
+                if "setup" in name or "installer" in name:
+                    score += 2
+                if score > best_score:
+                    best_score = score
+                    best_url = dl
+            return best_url or url
+        except Exception:
+            return url
+
     def _install_direct(self) -> bool:
-        if not self.util.direct_url:
+        raw_url = self.util.direct_url or (self.util.github_url if "github.com/" in (self.util.github_url or "").lower() else "")
+        if not raw_url:
             return False
 
         self.log_signal.emit(f"Загрузка пакета «{self.util.name}» напрямую...")
         try:
+            dl_url = self._resolve_github_latest_asset_url(raw_url)
             req = urllib.request.Request(
-                self.util.direct_url,
+                dl_url,
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
             )
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                final_url = (resp.geturl() or self.util.direct_url).lower().split("?")[0]
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                final_url = (resp.geturl() or dl_url).lower().split("?")[0]
                 data = resp.read()
 
             target_dir = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / self.util.id.capitalize()
             target_dir.mkdir(parents=True, exist_ok=True)
 
-            if final_url.endswith(".zip"):
-                z = zipfile.ZipFile(io.BytesIO(data))
-                for member in z.infolist():
-                    parts = Path(member.filename).parts
-                    rel = Path(*parts[1:]) if len(parts) > 1 else Path(parts[0])
-                    dest_file = target_dir / rel
-                    if member.is_dir():
-                        dest_file.mkdir(parents=True, exist_ok=True)
-                    else:
-                        dest_file.parent.mkdir(parents=True, exist_ok=True)
-                        with z.open(member) as src, open(dest_file, "wb") as dst:
-                            shutil.copyfileobj(src, dst)
+            if final_url.endswith(".zip") or data[:2] == b"PK":
+                if final_url.endswith(".msixbundle"):
+                    bundle_path = target_dir / f"{self.util.id}.msixbundle"
+                    bundle_path.write_bytes(data)
+                    subprocess.run(
+                        ["powershell", "-NoProfile", "-Command", f"Add-AppxPackage -Path '{bundle_path}'"],
+                        timeout=60,
+                        shell=False,
+                    )
+                else:
+                    z = zipfile.ZipFile(io.BytesIO(data))
+                    for member in z.infolist():
+                        parts = Path(member.filename).parts
+                        rel = Path(*parts[1:]) if len(parts) > 1 else Path(parts[0])
+                        dest_file = target_dir / rel
+                        if member.is_dir():
+                            dest_file.mkdir(parents=True, exist_ok=True)
+                        else:
+                            dest_file.parent.mkdir(parents=True, exist_ok=True)
+                            with z.open(member) as src, open(dest_file, "wb") as dst:
+                                shutil.copyfileobj(src, dst)
+            elif final_url.endswith(".msi"):
+                msi_path = target_dir / f"{self.util.id}_setup.msi"
+                msi_path.write_bytes(data)
+                subprocess.run(["msiexec", "/i", str(msi_path), "/passive", "/norestart"], timeout=90, shell=False)
             elif final_url.endswith(".exe"):
-                installer_path = target_dir / f"{self.util.id}_setup.exe"
-                with open(installer_path, "wb") as f:
-                    f.write(data)
-                subprocess.run([str(installer_path), "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"], timeout=60, shell=False)
+                exe_name = (self.util.exe_names[0] if self.util.exe_names else f"{self.util.id}.exe")
+                is_setup = any(tok in final_url for tok in ("setup", "install", "bootstrapper"))
+                if is_setup:
+                    installer_path = target_dir / f"{self.util.id}_setup.exe"
+                    installer_path.write_bytes(data)
+                    subprocess.run([str(installer_path), "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"], timeout=60, shell=False)
+                else:
+                    # Портативный .exe (например Optimizer, NVCleanstall, TestMem5)
+                    (target_dir / exe_name).write_bytes(data)
             else:
                 return False
 
